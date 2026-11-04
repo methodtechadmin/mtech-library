@@ -62,7 +62,7 @@ from mtech.enums import UniverseType
 | `Region`            | Exchange and timezone metadata for a region                         |
 | `DateUtils`         | Business date arithmetic and calendar utilities                     |
 | `Universe`          | Full, coverage, and estimation universes                            |
-| `MarketData`        | Prices, volumes, returns, market cap                                |
+| `MarketData`        | Prices, volumes, returns, market cap, futures, options, delivery percentage, block and bulk deals |
 | `CorporateActions`  | Splits, bonuses, dividends                                          |
 | `CorporateData`     | Financial statements, shareholding                                  |
 | `SecurityInfo`      | Security lookups, symbol/ISIN/ukey mapping                          |
@@ -396,7 +396,7 @@ universe_map = Universe(region).get_universe_map()
 
 ## MarketData
 
-Fetch price, volume, return, and market cap data for securities.
+Fetch price, volume, return, market cap, futures, options, delivery percentage, and block and bulk deal data for securities.
 
 ```python
 from mtech import MarketData
@@ -407,6 +407,7 @@ from mtech import columns as col
 from mtech.enums import UniverseType
 from mtech.enums import VOLUME_TYPE
 from mtech.enums import FuturesTerm
+from mtech.enums import OptionType
 
 region = Region("IN")
 sdate  = DateTime("20240101")
@@ -621,6 +622,48 @@ df = md.get_futures_returns(
 
 ---
 
+#### `get_options_chain(as_on_date, ukeys, option_type, expiration_date)`
+
+Returns the options chain for the given securities as on a single date.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `as_on_date` | `DateTime` | Reference date |
+| `ukeys` | `List[int]` | List of security keys |
+| `option_type` | `OptionType` | Filter by option type (optional) |
+| `expiration_date` | `List[DateTime]` | Filter by expiration dates (optional). Pass a list, even for a single date |
+
+```python
+df = md.get_options_chain(
+    as_on_date=sdate,
+    ukeys=ukeys,
+)
+# returns pd.DataFrame
+```
+
+---
+
+#### `get_options_returns(date_times, ukeys, option_type, expiration_date)`
+
+Returns options contract returns for each of the given dates.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `date_times` | `List[DateTime]` | List of dates to query |
+| `ukeys` | `List[int]` | List of security keys |
+| `option_type` | `OptionType` | Filter by option type (optional) |
+| `expiration_date` | `List[DateTime]` | Filter by expiration dates (optional). Pass a list, even for a single date |
+
+```python
+df = md.get_options_returns(
+    date_times=[sdate],
+    ukeys=ukeys,
+)
+# returns pd.DataFrame
+```
+
+---
+
 #### `get_fno_ban_list(date_times)`
 
 Returns all securities in the NSE F&O ban period on each date (source: NSE daily `fo_secban` file). Takes no `ukeys` — it returns every banned security.
@@ -638,6 +681,63 @@ df = md.get_fno_ban_list(
 
 - One row per banned security per date. Dates with no securities in ban return no rows.
 - To flag futures in ban, merge on `[col.DATETIME, col.UNDERLYING_MSYMBOL_UKEY]` with the output of `get_futures_price` / `get_futures_returns`.
+
+---
+
+#### `delivery_percentage(date_times, ukeys=None)`
+
+Returns delivery percentage data: the share of traded quantity marked for delivery.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `date_times` | `List[DateTime]` | List of dates to query |
+| `ukeys` | `List[int]` | List of security keys (optional) |
+
+```python
+df = md.delivery_percentage(
+    date_times=[sdate],
+    ukeys=ukeys
+)
+# returns pd.DataFrame
+```
+
+---
+
+#### `block_deal(date_times, ukeys=None)`
+
+Returns block deals: large trades executed in the exchange's separate block deal window.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `date_times` | `List[DateTime]` | List of dates to query |
+| `ukeys` | `List[int]` | List of security keys (optional) |
+
+```python
+df = md.block_deal(
+    date_times=[sdate],
+    ukeys=ukeys
+)
+# returns pd.DataFrame
+```
+
+---
+
+#### `bulk_deal(date_times, ukeys=None)`
+
+Returns bulk deals: trades where a client's total quantity in a stock exceeds 0.5% of its listed equity shares.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `date_times` | `List[DateTime]` | List of dates to query |
+| `ukeys` | `List[int]` | List of security keys (optional) |
+
+```python
+df = md.bulk_deal(
+    date_times=[sdate],
+    ukeys=ukeys
+)
+# returns pd.DataFrame
+```
 
 ---
 
@@ -1764,6 +1864,7 @@ from mtech.enums import FinancialReportMetric
 from mtech.enums import FinancialType
 from mtech.enums import UniverseType
 from mtech.enums import FuturesTerm
+from mtech.enums import OptionType
 ```
 
 ### `VOLUME_TYPE`
@@ -1803,6 +1904,12 @@ Used in `CorporateData` financial statement methods.
 ### `FinancialReportMetric`
 
 Used in `CorporateData` financial statement methods.
+
+---
+
+### `OptionType`
+
+Used in `MarketData` options methods.
 
 ---
 
