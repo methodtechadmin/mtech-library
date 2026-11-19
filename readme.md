@@ -13,6 +13,7 @@ Library for accessing market data, corporate actions, corporate financials, secu
 - [Region](#region)
 - [DateUtils](#dateutils)
 - [Universe](#universe)
+- [UniverseBucketing](#universebucketing)
 - [MarketData](#marketdata)
 - [CorporateActions](#corporateactions)
 - [CorporateData](#corporatedata)
@@ -36,12 +37,14 @@ from mtech import CorporateActions
 from mtech import CorporateData
 from mtech import SecurityInfo
 from mtech import Universe
+from mtech import UniverseBucketing
 from mtech import DateTime
 from mtech import DateUtils
 from mtech import Region
 from mtech import Returns
 from mtech import RiskDecomposition
 from mtech import StatHelpers
+from mtech import MFData
 from mtech import constants as cns
 from mtech import columns as col
 from mtech.enums import VOLUME_TYPE
@@ -62,6 +65,7 @@ from mtech.enums import UniverseType
 | `Region`            | Exchange and timezone metadata for a region                         |
 | `DateUtils`         | Business date arithmetic and calendar utilities                     |
 | `Universe`          | Full, coverage, and estimation universes                            |
+| `UniverseBucketing` | Bucket securities by market cap, liquidity, risk, sector, earnings and IPO windows, and instrument type |
 | `MarketData`        | Prices, volumes, returns, market cap, futures, options, delivery percentage, block and bulk deals |
 | `CorporateActions`  | Splits, bonuses, dividends                                          |
 | `CorporateData`     | Financial statements, shareholding                                  |
@@ -69,6 +73,7 @@ from mtech.enums import UniverseType
 | `Returns`           | Forward, daily, cumulative, and category returns                    |
 | `RiskDecomposition` | Risk-model data, portfolio risk, attribution, and event sensitivity |
 | `StatHelpers`       | Winsorization, standardization, correlation, and regression helpers |
+| `MFData`            | Mutual fund schemes, NAVs, returns, holdings, AUM, and trades       |
 | `constants`         | Constant Variables                                                  |
 | `columns`           | Column Variables                                                    |
 
@@ -390,6 +395,269 @@ Returns a dictionary mapping universe type names to their definitions. No parame
 
 ```python
 universe_map = Universe(region).get_universe_map()
+```
+
+---
+
+## UniverseBucketing
+
+Assign each security in a universe to a bucket: market cap, liquidity (ADTV), risk, GICS sector/industry, earnings window, IPO window, or instrument type. Use it to break down returns, exposures, or portfolio holdings by group.
+
+```python
+from mtech import UniverseBucketing
+from mtech import Universe
+from mtech import DateTime
+from mtech import Region
+from mtech import columns as col
+from mtech.enums import UniverseType
+
+region = Region("IN")
+sdate  = DateTime("20240102")
+
+univ  = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
+ukeys = univ[col.MSYMBOL_UKEY].tolist()
+
+ub = UniverseBucketing(region)
+```
+
+### Constructor
+
+```python
+UniverseBucketing(region: Region = Region("IN"))
+```
+
+| Parameter    | Type       | Description                    |
+| ------------ | ---------- | ------------------------------ |
+| `region`   | `Region` | Region used for business dates (default: `Region("IN")`) |
+
+### How bucketing works
+
+- **One row per input ukey.** Every method returns a row for each ukey in `univ`. A security that cannot be bucketed (no data on the date) gets `"Unknown"` (`cns.UNKNOWN`) in place of a bucket.
+- **No look-ahead.** ADTV, market cap, and earnings dates are taken from the business day **before** `date`. Risk uses `date`.
+- **Quantile buckets run from small to large.** Where `num_buckets` applies, buckets are labelled `1` … `num_buckets`, and `1` holds the **lowest** values (smallest market cap, least liquid, lowest risk).
+- **`ref_univ` sets the comparison group.** By default the quantile cut-offs are computed within `univ` alone. Pass a `UniverseType` (e.g. `UniverseType.NIFTY500`) to compute them over that universe plus `univ`; the result is still returned only for `univ`. This keeps buckets comparable when `univ` is small, such as a 30-stock portfolio.
+
+### Methods
+
+#### `by_market_cap(date, univ, num_buckets=5, ref_univ=None, use_standardized_buckets=False, in_crores=False)`
+
+Buckets securities by market cap. There are three modes:
+
+| Mode | Set | Bucket values |
+| --- | --- | --- |
+| Quantile (default) | — | `1` … `num_buckets` (`1` = smallest) |
+| Standard size classes | `use_standardized_buckets=True` | `"Large Cap"` (top 100 by market cap), `"Mid Cap"` (101–250), `"Small Cap"` (the rest) |
+| Fixed size bands | `in_crores=True` | `"(A) > 1L Crores"`, `"(B) 50K - 1L Crores"`, `"(C) 35K - 50K Crores"`, `"(D) 25K - 35K Crores"`, `"(E) 10K - 25K Crores"`, `"(F) 5K - 10K Crores"`, `"(G) < 5K Crores"` |
+
+The standard classes and fixed bands rank against the whole market, so `num_buckets` and `ref_univ` apply only in quantile mode. If both flags are `True`, `use_standardized_buckets` wins.
+
+| Parameter                    | Type             | Description                                                            |
+| ---------------------------- | ---------------- | ---------------------------------------------------------------------- |
+| `date`                     | `DateTime`     | Reference date                                                         |
+| `univ`                     | `List[int]`    | Security keys to bucket                                                |
+| `num_buckets`              | `int`          | Number of quantile buckets (default: `5`)                            |
+| `ref_univ`                 | `UniverseType` | Universe used to set quantile cut-offs (optional)                      |
+| `use_standardized_buckets` | `bool`         | Use Large / Mid / Small Cap classes (default: `False`)               |
+| `in_crores`                | `bool`         | Use fixed market-cap bands in ₹ crores (default: `False`)            |
+
+```python
+df = ub.by_market_cap(
+    date=sdate,
+    univ=ukeys,
+    use_standardized_buckets=True,
+)
+# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.MARKET_CAP]   (col.MARKET_CAP holds the bucket)
+```
+
+---
+
+#### `by_adtv(date, univ, num_buckets=5, ref_univ=None, lookback_period=63)`
+
+Buckets securities into quantiles of Average Daily Trading Volume (multi-exchange, by value) over `lookback_period` trading days.
+
+| Parameter           | Type             | Description                                       |
+| ------------------- | ---------------- | ------------------------------------------------- |
+| `date`            | `DateTime`     | Reference date                                    |
+| `univ`            | `List[int]`    | Security keys to bucket                           |
+| `num_buckets`     | `int`          | Number of quantile buckets (default: `5`)       |
+| `ref_univ`        | `UniverseType` | Universe used to set quantile cut-offs (optional) |
+| `lookback_period` | `int`          | ADTV lookback in trading days (default: `63`)   |
+
+```python
+df = ub.by_adtv(
+    date=sdate,
+    univ=ukeys,
+    num_buckets=5,
+    ref_univ=UniverseType.NIFTY500,
+)
+# returns pd.DataFrame -> [col.UNDERLYING_MSYMBOL_UKEY, col.ADTV, col.MSYMBOL_UKEY]   (col.ADTV holds the bucket, 1 = least liquid)
+```
+
+---
+
+#### `by_risk(date, univ, risk_model="INEC1", risk_type=col.TRISK, num_buckets=5, ref_univ=None)`
+
+Buckets securities into quantiles of risk-model volatility.
+
+| Parameter       | Type             | Description                                                                 |
+| --------------- | ---------------- | --------------------------------------------------------------------------- |
+| `date`        | `DateTime`     | Reference date                                                              |
+| `univ`        | `List[int]`    | Security keys to bucket                                                     |
+| `risk_model`  | `str`          | Risk model name (default: `"INEC1"`)                                      |
+| `risk_type`   | `str`          | `col.TRISK` (total risk, default) or `col.SRISK` (specific / idiosyncratic risk) |
+| `num_buckets` | `int`          | Number of quantile buckets (default: `5`)                                 |
+| `ref_univ`    | `UniverseType` | Universe used to set quantile cut-offs (optional)                           |
+
+```python
+df = ub.by_risk(
+    date=sdate,
+    univ=ukeys,
+    risk_type=col.SRISK,
+    num_buckets=3,
+)
+# returns pd.DataFrame -> [col.MSYMBOL_UKEY, <risk_type>]   (e.g. col.SRISK holds the bucket, 1 = lowest risk)
+```
+
+Any other `risk_type` raises a `ValueError`.
+
+---
+
+#### `by_industry_level(date, univ, category=col.GICS_SECTOR)`
+
+Returns the GICS classification of each security.
+
+| Parameter    | Type          | Description                                                                                  |
+| ------------ | ------------- | -------------------------------------------------------------------------------------------- |
+| `date`     | `DateTime`  | Reference date                                                                               |
+| `univ`     | `List[int]` | Security keys to bucket                                                                      |
+| `category` | `str`       | `col.GICS_SECTOR` (default), `col.GICS_GROUP`, `col.GICS_INDUSTRY`, or `col.GICS_SUB_INDUSTRY` |
+
+```python
+df = ub.by_industry_level(
+    date=sdate,
+    univ=ukeys,
+    category=col.GICS_INDUSTRY,
+)
+# returns pd.DataFrame -> [col.MSYMBOL_UKEY, <category>]
+```
+
+---
+
+#### `by_earnings_window(date, univ, window_start_days=-5, window_end_days=5)`
+
+Flags securities whose nearest earnings release (previous or upcoming quarter) is within `[window_start_days, window_end_days]` days of `date`. Negative values are days before the release, positive values days after.
+
+| Parameter             | Type          | Description                               |
+| --------------------- | ------------- | ----------------------------------------- |
+| `date`              | `DateTime`  | Reference date                            |
+| `univ`              | `List[int]` | Security keys to check                    |
+| `window_start_days` | `int`       | Start of the window (default: `-5`)     |
+| `window_end_days`   | `int`       | End of the window (default: `5`)        |
+
+```python
+df = ub.by_earnings_window(
+    date=sdate,
+    univ=ukeys,
+    window_start_days=-5,
+    window_end_days=5,
+)
+# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.EARNINGS]   (bool: True = inside the window)
+```
+
+---
+
+#### `by_ipo_window(date, univ, holding_period_days=21)`
+
+Flags securities that listed within the last `holding_period_days` business days, up to and including `date`.
+
+| Parameter               | Type          | Description                                     |
+| ----------------------- | ------------- | ----------------------------------------------- |
+| `date`                | `DateTime`  | Reference date                                  |
+| `univ`                | `List[int]` | Security keys to check                          |
+| `holding_period_days` | `int`       | Window length in business days (default: `21`) |
+
+```python
+df = ub.by_ipo_window(
+    date=sdate,
+    univ=ukeys,
+    holding_period_days=21,
+)
+# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.IPO_WINDOW]   ("In IPO Window [21D]" or "Not in IPO Window")
+```
+
+---
+
+#### `by_financial_type(date, univ)`
+
+Returns the instrument type of each security (e.g. equity, futures). The cash ukey (`cns.CASH_MSYMBOL_UKEY`, `-1`) is labelled `"Cash"`, so portfolio weights that include cash can be grouped directly.
+
+| Parameter | Type          | Description             |
+| --------- | ------------- | ----------------------- |
+| `date`  | `DateTime`  | Reference date          |
+| `univ`  | `List[int]` | Security keys to bucket |
+
+```python
+df = ub.by_financial_type(date=sdate, univ=ukeys)
+# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.FINANCIAL_TYPE_NAME]
+```
+
+---
+
+### Standard Categories
+
+Two methods give a fixed set of named groupings with fixed settings, so results line up across portfolios and dates. `category` must be one of:
+
+| `category`             | Bucket values                                  | Built from                                                                 |
+| ---------------------- | ---------------------------------------------- | -------------------------------------------------------------------------- |
+| `"Market Cap"`         | `"Large Cap"`, `"Mid Cap"`, `"Small Cap"`      | `by_market_cap(use_standardized_buckets=True)`                           |
+| `"Liquidity"`          | `"Low"`, `"Medium"`, `"High"`                  | `by_adtv` — 3 buckets, 63-day lookback, `ref_univ=UniverseType.RM_STANDARD` |
+| `"Total Risk"`         | `"Low"`, `"Medium"`, `"High"`                  | `by_risk` — `col.TRISK`, `"INEC1"`, 3 buckets, `ref_univ=UniverseType.RM_STANDARD` |
+| `"Idiosyncratic Risk"` | `"Low"`, `"Medium"`, `"High"`                  | `by_risk` — `col.SRISK`, `"INEC1"`, 3 buckets, `ref_univ=UniverseType.RM_STANDARD` |
+| `"Sector"`             | GICS sector names                              | `by_industry_level(category=col.GICS_SECTOR)`                            |
+| `"Industry"`           | GICS industry names                            | `by_industry_level(category=col.GICS_INDUSTRY)`                          |
+
+Any other `category` raises a `ValueError`.
+
+#### `get_standard_category_data(date, category, univ)`
+
+Returns the bucket of each security for one standard category.
+
+| Parameter    | Type          | Description                          |
+| ------------ | ------------- | ------------------------------------ |
+| `date`     | `DateTime`  | Reference date                       |
+| `category` | `str`       | One of the standard categories above |
+| `univ`     | `List[int]` | Security keys to bucket              |
+
+```python
+df = ub.get_standard_category_data(
+    date=sdate,
+    category="Liquidity",
+    univ=ukeys,
+)
+# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.BUCKET]
+```
+
+---
+
+#### `get_securities_in_standard_category_bucket(date, category, bucket, univ)`
+
+Returns the ukeys in `univ` that fall in one bucket of a standard category.
+
+| Parameter    | Type          | Description                                          |
+| ------------ | ------------- | ---------------------------------------------------- |
+| `date`     | `DateTime`  | Reference date                                       |
+| `category` | `str`       | One of the standard categories above                 |
+| `bucket`   | `str`       | Bucket value, e.g. `"Mid Cap"`, `"High"`, `"Financials"` |
+| `univ`     | `List[int]` | Security keys to filter                              |
+
+```python
+mid_caps = ub.get_securities_in_standard_category_bucket(
+    date=sdate,
+    category="Market Cap",
+    bucket="Mid Cap",
+    univ=ukeys,
+)
+# returns List[int]
 ```
 
 ---
@@ -1927,7 +2195,7 @@ Used in `SecurityInfo` methods to filter by instrument type.
 
 ### `UniverseType`
 
-Used in `Universe.get_universe()`.
+Used in `Universe.get_universe()` and as the `ref_univ` argument of `UniverseBucketing` methods. `UniverseType.RM_STANDARD` is the risk-model standard universe used by the `UniverseBucketing` standard categories.
 
 ### 'ReturnType'
 
