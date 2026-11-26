@@ -22,6 +22,7 @@ Library for accessing market data, corporate actions, corporate financials, secu
 - [RiskDecomposition](#riskdecomposition)
 - [StatHelpers](#stathelpers)
 - [MFData](#mfdata)
+- [UserData](#userdata)
 - [Constants &amp; Columns](#constants--columns)
 - [Enums](#enums)
 
@@ -45,6 +46,7 @@ from mtech import Returns
 from mtech import RiskDecomposition
 from mtech import StatHelpers
 from mtech import MFData
+from mtech import UserData
 from mtech import constants as cns
 from mtech import columns as col
 from mtech.enums import VOLUME_TYPE
@@ -74,6 +76,7 @@ from mtech.enums import UniverseType
 | `RiskDecomposition` | Risk-model data, portfolio risk, attribution, and event sensitivity |
 | `StatHelpers`       | Winsorization, standardization, correlation, and regression helpers |
 | `MFData`            | Mutual fund schemes, NAVs, returns, holdings, AUM, and trades       |
+| `UserData`          | Datasets uploaded by your organisation in the Alpha Machine         |
 | `constants`         | Constant Variables                                                  |
 | `columns`           | Column Variables                                                    |
 
@@ -2100,6 +2103,44 @@ returns = mf.get_daily_returns(date_times=[date])
 - Methods that accept `curr_scheme_flag` can filter to current schemes when it is `True`.
 - Methods that accept `aggregate` provide an option to aggregate the returned holdings, active holdings, or trades.
 - The methods return either a `pd.DataFrame` or, for fund/category name lists, a `List[str]`.
+
+---
+
+## UserData
+
+Read datasets uploaded through the Alpha Machine (**Upload Dataset**). Datasets belong to an organisation — the domain of the username (`name@company.com` → `company.com`) — so you can read any dataset uploaded by anyone in your organisation, and only those. 
+
+```python
+from mtech import UserData
+from mtech import DateTime
+from mtech import Region
+
+ud = UserData()               # defaults to Region("IN")
+# ud = UserData(Region("IN"))
+```
+
+### Constructor
+
+| Parameter    | Type       | Default         | Description             |
+| ------------ | ---------- | --------------- | ----------------------- |
+| `region`   | `Region` | `Region("IN")` | Region of the datasets  |
+| `base_url` | `str`    | `None`         | Override the API URL    |
+
+### Methods
+
+| Method                                          | Parameters                                    | Returns          | Description                                    |
+| ----------------------------------------------- | --------------------------------------------- | ---------------- | ---------------------------------------------- |
+| `get_user_uploaded_data(dataset_name, date)`  | `dataset_name: str`, `date: DateTime`     | `pd.DataFrame` | Rows of the uploaded dataset dated `date`    |
+
+```python
+df = ud.get_user_uploaded_data("my_signals", DateTime("20240628"))
+# returns pd.DataFrame with the dataset's columns; the date column is a YYYYMMDD string
+```
+
+### Usage Notes
+
+- Returns only the rows for that one day; the result is empty if the dataset has no rows on `date`.
+- While a new upload is In Progress, the dataset returns its data as of the last completed upload.
 
 ---
 
