@@ -1,6 +1,8 @@
 # mtech Library
 
-Library for accessing market data, corporate actions, corporate financials, security information, universe management, return analytics, risk decomposition, and statistical utilities.
+Python client for Method Tech's data and analytics: market data (prices, volumes, returns, futures, options, deals), corporate actions, company financials and shareholding, security reference data, universes and bucketing, return analytics, the INEC1 risk model, statistical helpers, mutual fund data, F&O exchange margins, and your organisation's uploaded datasets.
+
+Every call is sent to the Method Tech API and comes back as a pandas DataFrame (or a plain Python value where noted), so nothing has to be computed or downloaded locally.
 
 ---
 
@@ -9,6 +11,7 @@ Library for accessing market data, corporate actions, corporate financials, secu
 - [Installation](#installation)
 - [Classes Overview](#classes-overview)
 - [Quick Start](#quick-start)
+- [Conventions](#conventions)
 - [DateTime](#datetime)
 - [Region](#region)
 - [DateUtils](#dateutils)
@@ -22,6 +25,7 @@ Library for accessing market data, corporate actions, corporate financials, secu
 - [RiskDecomposition](#riskdecomposition)
 - [StatHelpers](#stathelpers)
 - [MFData](#mfdata)
+- [OptionsMargin](#optionsmargin)
 - [UserData](#userdata)
 - [Constants &amp; Columns](#constants--columns)
 - [Enums](#enums)
@@ -30,91 +34,104 @@ Library for accessing market data, corporate actions, corporate financials, secu
 
 ## Installation
 
-Import the classes you need:
+The library is pre-installed in the code editor. Import the classes you need:
 
 ```python
-from mtech import MarketData
-from mtech import CorporateActions
-from mtech import CorporateData
-from mtech import SecurityInfo
-from mtech import Universe
-from mtech import UniverseBucketing
-from mtech import DateTime
-from mtech import DateUtils
-from mtech import Region
-from mtech import Returns
-from mtech import RiskDecomposition
-from mtech import StatHelpers
-from mtech import MFData
-from mtech import UserData
+from mtech import (
+    DateTime, Region, DateUtils,
+    Universe, UniverseBucketing,
+    MarketData, CorporateActions, CorporateData, SecurityInfo,
+    Returns, RiskDecomposition, StatHelpers,
+    MFData, OptionsMargin, UserData,
+)
 from mtech import constants as cns
 from mtech import columns as col
-from mtech.enums import VOLUME_TYPE
-from mtech.enums import FinancialReportType
-from mtech.enums import FinancialReportPeriod
-from mtech.enums import FinancialReportMetric
-from mtech.enums import FinancialType
-from mtech.enums import UniverseType
+from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType, MarginBasis   # and any other enum you need
 ```
 
 ---
 
 ## Classes Overview
 
-| Class                 | Purpose                                                             |
-| --------------------- | ------------------------------------------------------------------- |
-| `DateTime`          | Timezone-aware datetime object                                      |
-| `Region`            | Exchange and timezone metadata for a region                         |
-| `DateUtils`         | Business date arithmetic and calendar utilities                     |
-| `Universe`          | Full, coverage, and estimation universes                            |
-| `UniverseBucketing` | Bucket securities by market cap, liquidity, risk, sector, earnings and IPO windows, and instrument type |
-| `MarketData`        | Prices, volumes, returns, market cap, futures, options, delivery percentage, block and bulk deals |
-| `CorporateActions`  | Splits, bonuses, dividends                                          |
-| `CorporateData`     | Financial statements, shareholding                                  |
-| `SecurityInfo`      | Security lookups, symbol/ISIN/ukey mapping                          |
-| `Returns`           | Forward, daily, cumulative, and category returns                    |
-| `RiskDecomposition` | Risk-model data, portfolio risk, attribution, and event sensitivity |
-| `StatHelpers`       | Winsorization, standardization, correlation, and regression helpers |
-| `MFData`            | Mutual fund schemes, NAVs, returns, holdings, AUM, and trades       |
-| `UserData`          | Datasets uploaded by your organisation in the Alpha Machine         |
-| `constants`         | Constant Variables                                                  |
-| `columns`           | Column Variables                                                    |
+| Class                 | Purpose                                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `DateTime`          | Timezone-aware date / datetime used for every date argument                                          |
+| `Region`            | Exchanges, countries and timezone of a market (`"IN"`)                                               |
+| `DateUtils`         | Business days, exchange calendar, and week / month / quarter / year boundaries                       |
+| `Universe`          | Index and risk-model universes (NIFTY 50, NIFTY 500, F&O, estimation universe, ...)                  |
+| `UniverseBucketing` | Bucket securities by market cap, liquidity, risk, sector, earnings and IPO windows, instrument type  |
+| `MarketData`        | Prices, volumes, ADTV, market cap, returns, futures, options, F&O ban list, delivery %, block / bulk deals |
+| `CorporateActions`  | Splits, bonuses and dividends                                                                        |
+| `CorporateData`     | Financial statement metrics and shareholding pattern                                                 |
+| `SecurityInfo`      | Security master lookups: symbols, ISINs, ukeys, derivatives of an underlying, company metadata       |
+| `Returns`           | Daily, cumulative, forward, category and residual returns                                            |
+| `RiskDecomposition` | INEC1 risk model data and portfolio risk: exposures, volatility, variance attribution, P&L, event sensitivity |
+| `StatHelpers`       | Winsorization, standardization, correlation and regression helpers                                  |
+| `MFData`            | Mutual fund schemes, NAVs, returns, benchmarks, holdings, AUM, expense ratios and trades              |
+| `OptionsMargin`     | NSE F&O exchange margins (SPAN + exposure) for portfolios of futures and options                     |
+| `UserData`          | Datasets uploaded by your organisation in the Alpha Machine                                          |
+| `constants`         | Named constants (e.g. `cns.COMMON_STOCK`)                                                            |
+| `columns`           | Standard column names (e.g. `col.MSYMBOL_UKEY`)                                                      |
 
 ---
 
 ## Quick Start
 
-Many security-level methods accept `ukeys` — unique integer keys that identify securities. The standard way to obtain them is to initialise a universe for a date and extract the keys from it. Everything else follows from there.
+Most security-level methods take `ukeys`: integer keys that identify securities. The standard way to get them is from a universe on a date.
 
 ```python
-from mtech import Universe
-from mtech import DateTime
-from mtech import Region
+from mtech import Universe, MarketData, DateTime, Region
 from mtech import columns as col
 from mtech.enums import UniverseType
 
-# 1. Define your date and region
-sdate = DateTime("20240101")
+sdate  = DateTime("20240628")
 region = Region("IN")
 
-# 2. Get the universe and extract ukeys
-univ  = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys = univ[col.MSYMBOL_UKEY].tolist()
+# 1. The NIFTY 50 constituents on the date, as ukeys
+ukeys = Universe(region).get_ukeys(univ_type=UniverseType.NIFTY, date=sdate)
+
+# 2. Use them anywhere a ukey list is accepted
+prices = MarketData().get_adjusted_price(date_times=[sdate], ukeys=ukeys)
 ```
 
-`ukeys` is now a plain Python list of integers that can be passed to security-level methods in `MarketData`, `CorporateActions`, `CorporateData`, `SecurityInfo`, and `Returns`, or embedded in `RiskDecomposition` portfolio weight records.
+To find the ukey of a particular stock, look it up by its NSE symbol:
+
+```python
+from mtech import SecurityInfo
+from mtech import constants as cns
+
+sec = SecurityInfo().get_sec_data(as_on_date=sdate, exchange_symbols=["RELIANCE", "INFY"])
+sec = sec[sec[col.FINANCIAL_TYPE_NAME] == cns.COMMON_STOCK]
+reliance = int(sec.loc[sec[col.EXCHANGE_SYMBOL] == "RELIANCE", col.MSYMBOL_UKEY].iloc[0])   # 1162500
+```
+
+---
+
+## Conventions
+
+These hold across the whole library.
+
+- **Dates in.** Every date argument is a `DateTime` (e.g. `DateTime("20240628")`); lists of dates are `List[DateTime]`. Data starts on `cns.GLOBAL_DATA_START_DATE` (`"20100104"`); an earlier date raises a `ValueError`.
+- **Dates out.** Date columns come back as `YYYYMMDD` strings (e.g. `"20240628"`). Use `DateTime(value)` to turn one back into a `DateTime`.
+- **ukeys out.** `msymbol_ukey` columns (and the list from `Universe.get_ukeys`) can come back as floats (`47253.0`). They are accepted as input as they are; cast with `.astype(int)` / `int(x)` if you need integers, e.g. to merge with another table.
+- **Enums out.** Enum values in results are strings such as `"MFPlanType.DIRECT"` or `"DividendType.ANNUAL"`.
+- **Column names.** Results use the plain names shown in this guide (`"msymbol_ukey"`, `"close_price"`, ...). Each also exists as a constant in `columns` (`col.MSYMBOL_UKEY == "msymbol_ukey"`), so `df[col.CLOSE_PRICE]` and `df["close_price"]` are the same.
+- **DataFrame inputs** (positions, weights, scores) are sent as records; your DataFrame is not modified.
+- **Errors.** A request the API rejects as invalid raises a `ValueError`; an error while computing raises a `RuntimeError` whose message starts `API Error (...)` and names the error type and message.
+- **Region.** The data is for India (`Region("IN")`), which is the default wherever a region is accepted.
 
 ---
 
 ## DateTime
 
-A timezone-aware datetime object. Supports arithmetic, formatting, and epoch conversions. Defaults to `Asia/Kolkata`.
+A timezone-aware date or datetime. All dates in the library are `DateTime`s; the default timezone is `Asia/Kolkata`.
 
 ```python
 from mtech import DateTime
 
-sdate = DateTime("20240101")
-edate = DateTime("20240630")
+sdate = DateTime("20240628")              # a date
+t     = DateTime("20240628 09:15:00")     # a date and time
+d     = DateTime("2024-06-28")            # other common formats are read too
 ```
 
 ### Constructor
@@ -123,65 +140,71 @@ edate = DateTime("20240630")
 DateTime(input: str, input_tz: str = "Asia/Kolkata", store_tz: str = "Asia/Kolkata")
 ```
 
-| Parameter    | Type    | Description                                                |
-| ------------ | ------- | ---------------------------------------------------------- |
-| `input`    | `str` | Date/datetime string                                       |
-| `input_tz` | `str` | Timezone of the input string (default: `"Asia/Kolkata"`) |
-| `store_tz` | `str` | Timezone to store internally (default: `"Asia/Kolkata"`) |
+| Parameter    | Type    | Description                                                         |
+| ------------ | ------- | ------------------------------------------------------------------- |
+| `input`    | `str` | Date or datetime string, e.g. `"20240628"`, `"20240628 09:15:00"` |
+| `input_tz` | `str` | Timezone the input is in (default: `"Asia/Kolkata"`)              |
+| `store_tz` | `str` | Timezone the value is held in (default: `"Asia/Kolkata"`)         |
 
 ### Class Methods
 
 #### `DateTime.from_epoch_days(epoch_days)`
 
-| Parameter      | Type    | Description                            |
-| -------------- | ------- | -------------------------------------- |
-| `epoch_days` | `int` | Integer count of days since Unix epoch |
+The date `epoch_days` days after 1970-01-01.
 
 ```python
-dt = DateTime.from_epoch_days(19723)
+DateTime.from_epoch_days(19902)    # 20240628
+```
+
+#### `DateTime.list_to_datetime(inputs, input_tz="Asia/Kolkata", store_tz="Asia/Kolkata")`
+
+Builds many `DateTime`s in one call (faster than one `DateTime(...)` per string).
+
+```python
+dates = DateTime.list_to_datetime(["20240628", "20240701"])    # [20240628, 20240701]
 ```
 
 ### Properties
 
-| Property   | Type    | Description            |
-| ---------- | ------- | ---------------------- |
-| `year`   | `int` | Year component         |
-| `month`  | `int` | Month component        |
-| `day`    | `int` | Day component          |
-| `hour`   | `int` | Hour component         |
-| `minute` | `int` | Minute component       |
-| `second` | `int` | Second component       |
-| `native` | any     | Native datetime object |
+| Property   | Type    | Example (`DateTime("20240628")`) |
+| ---------- | ------- | ---------------------------------- |
+| `year`   | `int` | `2024`                           |
+| `month`  | `int` | `6`                              |
+| `day`    | `int` | `28`                             |
+| `hour`   | `int` | `0`                              |
+| `minute` | `int` | `0`                              |
+| `second` | `int` | `0`                              |
+| `native` | any     | the native datetime value          |
 
 ### Methods
 
-| Method                  | Returns  | Description                            |
-| ----------------------- | -------- | -------------------------------------- |
-| `to_epoch()`          | `int`  | Unix timestamp in seconds              |
-| `to_epoch_days()`     | `int`  | Days since Unix epoch                  |
-| `datetime(tz)`        | datetime | Native datetime in given timezone      |
-| `str_format(fmt, tz)` | `str`  | Formatted string (e.g. `"%Y-%m-%d"`) |
-| `input_tz()`          | `str`  | Input timezone string                  |
-| `store_tz()`          | `str`  | Storage timezone string                |
+| Method                                    | Returns               | Description                                                     |
+| ----------------------------------------- | --------------------- | --------------------------------------------------------------- |
+| `str_format(fmt, tz="Asia/Kolkata")`    | `str`               | Formatted string, e.g. `str_format("%Y-%m-%d")` → `"2024-06-28"` |
+| `to_epoch()`                            | `int`               | Unix timestamp in seconds                                       |
+| `to_epoch_days()`                       | `int`               | Days since 1970-01-01 (`19902` for 20240628)                  |
+| `datetime(tz="Asia/Kolkata")`           | `datetime.datetime` | Native Python datetime in `tz`                                |
+| `input_tz()` / `store_tz()`           | `str`               | The input / storage timezone                                    |
 
 ### Operators
 
-`DateTime` supports `==`, `<`, `<=`, `hash()`, and `str()`.
+`DateTime` supports `==`, `<`, `<=`, `hash()` (so it can be a dict key or in a set) and `str()`.
 
 ```python
-sdate = DateTime("20240101")
-edate = DateTime("20240630")
+sdate = DateTime("20240628")
+edate = DateTime("20240731")
 
-sdate < edate        # True
-str(sdate)           # "2024-01-01 ..."
-sdate.to_epoch()     # 1704067200
+sdate < edate                    # True
+str(sdate)                       # "20240628"
+str(DateTime("20240628 09:15:00"))  # "20240628 09:15:00"
+sdate.str_format("%d-%b-%Y")     # "28-Jun-2024"
 ```
 
 ---
 
 ## Region
 
-Provides metadata about exchanges, countries, and timezones for a geographic/market region.
+Exchanges, countries and timezone of a market.
 
 ```python
 from mtech import Region
@@ -189,236 +212,204 @@ from mtech import Region
 region = Region("IN")
 ```
 
-### Constructor
-
-| Parameter  | Type    | Description               |
-| ---------- | ------- | ------------------------- |
-| `region` | `str` | Region code e.g. `"IN"` |
-
-### Properties
-
-| Property                   | Type     | Description              |
-| -------------------------- | -------- | ------------------------ |
-| `name`                   | `str`  | Region identifier        |
-| `countries`              | `list` | Countries in the region  |
-| `exchanges`              | `list` | All exchanges            |
-| `common_stock_exchanges` | `list` | Primary equity exchanges |
-| `primary_exchange`       | `str`  | The main exchange        |
-| `timezone`               | `str`  | e.g. `"Asia/Kolkata"`  |
-
-```python
-print(region.primary_exchange)   # "NSE"
-print(region.timezone)           # "Asia/Kolkata"
-```
+| Property                   | Type     | Value for `Region("IN")`                          |
+| -------------------------- | -------- | --------------------------------------------------- |
+| `name`                   | `str`  | `"IN"`                                            |
+| `countries`              | `list` | `["India"]`                                       |
+| `exchanges`              | `list` | `["NSE", "NSE_IDX", "NFO", "BSE", "BSE_IDX"]`     |
+| `common_stock_exchanges` | `list` | `["NSE", "BSE"]`                                  |
+| `primary_exchange`       | `str`  | `"NSE"`                                           |
+| `timezone`               | `str`  | `"Asia/Kolkata"`                                  |
 
 ---
 
 ## DateUtils
 
-Business date arithmetic, calendar queries, and period boundary helpers.
+Business-day arithmetic, the exchange calendar, and period boundaries. A business day is a day on which the region's exchanges trade.
 
 ```python
-from mtech import DateUtils
+from mtech import DateUtils, DateTime, Region
 
-du = DateUtils()
-```
-
-### Methods
-
-#### Date Checking
-
-| Method                                              | Parameters                                                           | Returns            | Description                     |
-| --------------------------------------------------- | -------------------------------------------------------------------- | ------------------ | ------------------------------- |
-| `now(region)`                                     | `region: Region`                                                   | `DateTime`       | Current date and time           |
-| `is_busdate(date, region)`                        | `date: DateTime`, `region: Region`                               | `bool`           | Check if date is a business day |
-| `get_busdate(date, region, next)`                 | `date: DateTime`, `region: Region`                               | `DateTime`       | Next or previous business date  |
-| `shift_busdate(date, region, n)`                  | `date: DateTime`, `region: Region`, `n: int`                   | `DateTime`       | Shift by N business days        |
-| `get_busdate_range(start_date, end_date, region)` | `start_date: DateTime`, `end_date: DateTime`, `region: Region` | `List[DateTime]` | All business dates in range     |
-| `get_all_busdates(region)`                        | `region: Region`                                                   | `List[DateTime]` | All known business dates        |
-
-```python
+du     = DateUtils()
 region = Region("IN")
-sdate  = DateTime("20240101")
-
-du.now(region=region)                                                    # 20260328 11:52:02
-du.is_busdate(sdate, region=region)                                      # True
-du.get_busdate(sdate, region=region)
-du.shift_busdate(sdate, region=region, n=-5)                             # 20231225
-du.get_busdate_range(sdate, DateTime("20240105"), region=region)         # [20240101, ..., 20240105]
-du.get_all_busdates(region=region)                                       # list of all business datetimes
+sdate  = DateTime("20240628")    # a Friday
 ```
 
----
+Every method takes `region` (default `"IN"`); it is shown explicitly below.
 
-#### Calendar Periods
+### Business days
 
-All period methods return `(DateTime, DateTime)` tuples for start and end. The `n` parameter shifts by that many periods (e.g. `n=-1` for previous period, `n=1` for next).
-
-| Method                                            | Description               |
-| ------------------------------------------------- | ------------------------- |
-| `get_week_start_end(date, region, n)`           | Week boundaries           |
-| `get_month_start_end(date, region, n)`          | Month boundaries          |
-| `get_quarter_start_end(date, region, n)`        | Quarter boundaries        |
-| `get_semi_annual_start_end(date, region, n)`    | Half-year boundaries      |
-| `get_financial_year_start_end(date, region, n)` | Financial year boundaries |
-| `get_calendar_year_start_end(date, region, n)`  | Calendar year boundaries  |
-
-| Parameter  | Type         | Description                                                       |
-| ---------- | ------------ | ----------------------------------------------------------------- |
-| `date`   | `DateTime` | Reference date                                                    |
-| `region` | `Region`   | Region object (default: `Region("IN")`)                         |
-| `n`      | `int`      | Period offset — `0` = current, `-1` = previous, `1` = next |
+| Method                                              | Returns            | Description                                                                         |
+| --------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------- |
+| `now(region, fmt=None)`                           | `DateTime` / `str` | Current date and time in the region; a formatted string if `fmt` is given          |
+| `is_busdate(date, region)`                        | `bool`           | Whether `date` is a business day                                                    |
+| `get_busdate(date, region, next=True)`            | `DateTime`       | `date` if it is a business day, else the next one (`next=False`: the previous one) |
+| `shift_busdate(date, region, n=0)`                | `DateTime`       | `date` moved by `n` business days (negative = back)                                |
+| `get_busdate_range(start_date, end_date, region)` | `List[DateTime]` | All business days from `start_date` to `end_date`, inclusive                     |
+| `get_all_busdates(region)`                        | `List[DateTime]` | Every business day in the calendar (from 1980)                                      |
+| `exchange_calendar(region, force_query=False)`    | `pd.DataFrame`   | One row per calendar day: `datetime`, `is_holiday`, `holiday_type`, `holiday_name` |
 
 ```python
-region = Region("IN")
-sdate  = DateTime("20240501")
+du.now(region)                                                 # 20261208 03:17:06
+du.now(region, fmt="%Y%m%d")                                   # "20261208"
+du.is_busdate(DateTime("20240629"), region)                    # False (a Saturday)
+du.get_busdate(DateTime("20240629"), region, next=True)        # 20240701
+du.get_busdate(DateTime("20240629"), region, next=False)       # 20240628
+du.shift_busdate(sdate, region, n=-5)                          # 20240621
+du.get_busdate_range(sdate, DateTime("20240705"), region)      # [20240628, 20240701, ..., 20240705]
 
-start, end = du.get_quarter_start_end(sdate, region=region, n=0)         # 20240401, 20240630
-start, end = du.get_financial_year_start_end(sdate, region=region, n=-1) # 20230401, 20240331
+cal = du.exchange_calendar(region)
+holidays = cal[cal["is_holiday"]]
 ```
 
-Each has a corresponding `get_all_*` variant that returns a list of `(start, end)` tuples across a date range:
+### Period boundaries
 
-| Method                                                             | Parameters                                                           |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `get_all_week_start_end(start_date, end_date, region)`           | `start_date: DateTime`, `end_date: DateTime`, `region: Region` |
-| `get_all_month_start_end(start_date, end_date, region)`          | `start_date: DateTime`, `end_date: DateTime`, `region: Region` |
-| `get_all_quarter_start_end(start_date, end_date, region)`        | `start_date: DateTime`, `end_date: DateTime`, `region: Region` |
-| `get_all_semi_annual_start_end(start_date, end_date, region)`    | `start_date: DateTime`, `end_date: DateTime`, `region: Region` |
-| `get_all_financial_year_start_end(start_date, end_date, region)` | `start_date: DateTime`, `end_date: DateTime`, `region: Region` |
-| `get_all_calendar_year_start_end(start_date, end_date, region)`  | `start_date: DateTime`, `end_date: DateTime`, `region: Region` |
+Each returns a `(start, end)` tuple of `DateTime`s for the period containing `date`; `n` moves to another period (`0` = current, `-1` = previous, `1` = next).
+
+| Method                                            | Period                           | `date=20240628, n=0`        |
+| ------------------------------------------------- | -------------------------------- | ----------------------------- |
+| `get_week_start_end(date, region, n=0)`         | Week (business days)             | `(20240624, 20240628)`      |
+| `get_month_start_end(date, region, n=0)`        | Month (first and last business day) | `(20240603, 20240628)`   |
+| `get_quarter_start_end(date, region, n=0)`      | Calendar quarter                 | `(20240401, 20240630)`      |
+| `get_semi_annual_start_end(date, region, n=0)`  | Half year (Jan–Jun, Jul–Dec)    | `(20240101, 20240630)`      |
+| `get_financial_year_start_end(date, region, n=0)` | Indian financial year (Apr–Mar) | `(20240401, 20250331)`   |
+| `get_calendar_year_start_end(date, region, n=0)` | Calendar year                   | `(20240101, 20241231)`      |
+
+Weeks and months run between business days; quarters, half years and years between calendar dates.
 
 ```python
-quarters = du.get_all_quarter_start_end(DateTime("20230101"), DateTime("20241231"), region=Region("IN"))
-# [(DateTime, DateTime), ...]
+start, end = du.get_quarter_start_end(sdate, region, n=-1)            # (20240101, 20240331)
+start, end = du.get_financial_year_start_end(sdate, region, n=-1)     # (20230401, 20240331)
 ```
 
----
-
-#### Other Utilities
-
-| Method                                                     | Parameters                                                                               | Returns            | Description                         |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------ | ----------------------------------- |
-| `exchange_calendar(region, force_query)`                 | `region: Region`, `force_query: bool`                                                | `pd.DataFrame`   | Exchange holiday calendar           |
-| `epoch_to_datetime(epoch, tz)`                           | `epoch: int`, `tz: str`                                                              | `DateTime`       | Convert Unix epoch to DateTime      |
-| `get_last_thurs_of_month(date, region)`                  | `date: DateTime`, `region: Region`                                                   | `DateTime`       | Last Thursday of the month          |
-| `add_mins(date, mins)`                                   | `date: DateTime`, `mins: int`                                                        | `DateTime`       | Add minutes to a DateTime           |
-| `get_intervals(start_date, end_date, region, step_mins)` | `start_date: DateTime`, `end_date: DateTime`, `region: Region`, `step_mins: int` | `List[DateTime]` | Intraday intervals at fixed step    |
-| `get_quarter_index(date, region)`                        | `date: DateTime`, `region: Region`                                                   | `int`            | Quarter number (1–4)               |
-| `get_dt_obj_with_filler(date_str, default_date)`         | `date_str: str`, `default_date: str`                                                 | `DateTime`       | Return default if date_str is blank |
+Each has a `get_all_*` variant, `get_all_<period>_start_end(start_date, end_date, region)`, that returns the list of `(start, end)` tuples of every period overlapping the range:
 
 ```python
-region = Region("IN")
-sdate  = DateTime("20240115")
+du.get_all_quarter_start_end(DateTime("20240101"), DateTime("20241231"), region)
+# [(20240101, 20240331), (20240401, 20240630), (20240701, 20240930), (20241001, 20241231)]
 
-du.exchange_calendar(region=region)
-du.epoch_to_datetime(1704067200, tz="Asia/Kolkata")
-du.get_last_thurs_of_month(sdate, region=region)
-du.add_mins(DateTime("20240115 09:30:00"), mins=30)
-du.get_intervals(DateTime("20240115 09:15:00"), DateTime("20240115 15:30:00"), region=region, step_mins=5)
-du.get_quarter_index(sdate, region=region)
-du.get_dt_obj_with_filler("", default_date="20240101")
+du.get_all_financial_year_start_end(DateTime("20220101"), DateTime("20241231"), region)
+# [(20210401, 20220331), (20220401, 20230331), (20230401, 20240331), (20240401, 20250331)]
+```
+
+Available: `get_all_week_start_end`, `get_all_month_start_end`, `get_all_quarter_start_end`, `get_all_semi_annual_start_end`, `get_all_financial_year_start_end`, `get_all_calendar_year_start_end`.
+
+### Other utilities
+
+| Method                                                     | Returns            | Description                                                              |
+| ---------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------ |
+| `epoch_to_datetime(epoch, tz="Asia/Kolkata")`            | `DateTime`       | A Unix timestamp **in milliseconds** as a `DateTime`                   |
+| `get_last_thurs_of_month(date, region)`                  | `DateTime`       | Last Thursday of `date`'s month (the old monthly F&O expiry day)       |
+| `add_mins(date, mins)`                                   | `DateTime`       | `date` plus `mins` minutes                                             |
+| `get_intervals(start_date, end_date, region, step_mins=1)` | `List[DateTime]` | Timestamps from `start_date` to `end_date` every `step_mins` minutes; times that fall on a non-business date move to the next business date (same time of day). Market hours are not applied |
+| `get_quarter_index(date, region)`                        | `int`            | Financial-year quarter of `date`: 1 = Apr–Jun, 2 = Jul–Sep, 3 = Oct–Dec, 4 = Jan–Mar |
+| `get_dt_obj_with_filler(date_str, default_date)`         | `DateTime`       | `DateTime(date_str)`, or `DateTime(default_date)` if `date_str` is empty |
+
+```python
+du.epoch_to_datetime(1719532800000)                              # 20240628 05:30:00 (milliseconds)
+du.get_last_thurs_of_month(sdate, region)                        # 20240627
+du.add_mins(DateTime("20240628 09:15:00"), 30)                   # 20240628 09:45:00
+du.get_dt_obj_with_filler("", "20240101")                        # 20240101
+du.get_quarter_index(sdate)                                      # 1 (Apr-Jun)
+du.get_quarter_index(DateTime("20250115"))                       # 4 (Jan-Mar)
+du.get_intervals(DateTime("20240628 09:15:00"), DateTime("20240628 10:15:00"), step_mins=15)
+# [20240628 09:15:00, 20240628 09:30:00, 20240628 09:45:00, 20240628 10:00:00, 20240628 10:15:00]
+du.get_intervals(DateTime("20240628 23:00:00"), DateTime("20240701 01:00:00"), step_mins=30)
+# [20240628 23:00:00, 20240628 23:30:00, 20240701 00:00:00, 20240701 00:30:00, 20240701 01:00:00]   (the weekend is skipped)
 ```
 
 ---
 
 ## Universe
 
-Manage and retrieve security universes scoped to a `Region`.
+Sets of securities on a date: index constituents and the risk model's universes.
 
 ```python
-from mtech import Universe
-from mtech import Region
-from mtech import DateTime
-from mtech import columns as col
+from mtech import Universe, DateTime, Region
 from mtech.enums import UniverseType
 
-region = Region("IN")
-sdate  = DateTime("20240101")
+U     = Universe(Region("IN"))
+sdate = DateTime("20240628")
+```
 
-univ  = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys = univ[col.MSYMBOL_UKEY].tolist()
+### Constructor
+
+```python
+Universe(region: Region = Region("IN"))
 ```
 
 ### Methods
 
 #### `get_universe(univ_type, date)`
 
-| Parameter     | Type             | Description                                                                           |
-| ------------- | ---------------- | ------------------------------------------------------------------------------------- |
-| `univ_type` | `UniverseType` | Universe type e.g. `UniverseType.NIFTY500, UniverseType.BSE500, UniverseType.NIFTY` |
-| `date`      | `DateTime`     | Reference date                                                                        |
+The members of a universe on `date`.
+
+| Parameter     | Type             | Description                                                                         |
+| ------------- | ---------------- | ----------------------------------------------------------------------------------- |
+| `univ_type` | `UniverseType` | Which universe, e.g. `UniverseType.NIFTY` (NIFTY 50), `UniverseType.NIFTY500` - see [UniverseType](#universetype) |
+| `date`      | `DateTime`     | Reference date                                                                      |
 
 ```python
-univ  = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys = univ[col.MSYMBOL_UKEY].tolist()
+univ = U.get_universe(univ_type=UniverseType.NIFTY, date=sdate)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey"]   (50 rows)
+```
+
+The `datetime` column is the date of the constituent list used - for index universes the previous business day (`20240627` here), so there is no look-ahead.
+
+---
+
+#### `get_ukeys(univ_type, date)`
+
+The same members as a plain list of ukeys - the usual input to other methods.
+
+```python
+ukeys = U.get_ukeys(univ_type=UniverseType.NIFTY500, date=sdate)
+# returns List -> [47253.0, 78194.0, ...]
 ```
 
 ---
 
-#### `full_universe(date)`
+#### `full_universe(date)` / `coverage_universe(date)` / `estimation_universe(date)`
 
-| Parameter | Type         | Description    |
-| --------- | ------------ | -------------- |
-| `date`  | `DateTime` | Reference date |
+The risk model's universes on `date`:
 
-```python
-df = Universe(region).full_universe(sdate)
-```
-
----
-
-#### `coverage_universe(date)`
-
-| Parameter | Type         | Description    |
-| --------- | ------------ | -------------- |
-| `date`  | `DateTime` | Reference date |
+| Method                      | Contents                                                                    | Size on 20240628 |
+| --------------------------- | --------------------------------------------------------------------------- | ---------------- |
+| `full_universe(date)`       | Every listed common stock the platform tracks                                | ~6,500           |
+| `coverage_universe(date)`   | Stocks the INEC1 risk model covers (has factor loadings and risk for)       | ~4,300           |
+| `estimation_universe(date)` | Liquid, investable stocks the risk model is estimated on (ESTU)              | ~1,400           |
 
 ```python
-df = Universe(region).coverage_universe(sdate)
-```
-
----
-
-#### `estimation_universe(date)`
-
-| Parameter | Type         | Description    |
-| --------- | ------------ | -------------- |
-| `date`  | `DateTime` | Reference date |
-
-```python
-df = Universe(region).estimation_universe(sdate)
+df = U.coverage_universe(sdate)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey"]
 ```
 
 ---
 
 #### `get_universe_map()`
 
-Returns a dictionary mapping universe type names to their definitions. No parameters.
+A dict from each `UniverseType` value to its display name.
 
 ```python
-universe_map = Universe(region).get_universe_map()
+U.get_universe_map()
+# {"nifty": "NIFTY", "nifty500": "NIFTY 500", "niftyjr": "NIFTY NEXT 50", "fno": "FNO",
+#  "estimation": "Risk Model Estimation Universe", ...}
 ```
 
 ---
-
 ## UniverseBucketing
 
-Assign each security in a universe to a bucket: market cap, liquidity (ADTV), risk, GICS sector/industry, earnings window, IPO window, or instrument type. Use it to break down returns, exposures, or portfolio holdings by group.
+Assign each security to a bucket: market cap, liquidity (ADTV), risk, GICS sector or industry, earnings window, IPO window, or instrument type. Use it to break down returns, exposures or portfolio holdings by group.
 
 ```python
-from mtech import UniverseBucketing
-from mtech import Universe
-from mtech import DateTime
-from mtech import Region
+from mtech import UniverseBucketing, Universe, DateTime, Region
 from mtech import columns as col
+from mtech import constants as cns
 from mtech.enums import UniverseType
 
 region = Region("IN")
-sdate  = DateTime("20240102")
-
-univ  = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys = univ[col.MSYMBOL_UKEY].tolist()
+sdate  = DateTime("20240628")
+ukeys  = Universe(region).get_ukeys(univ_type=UniverseType.NIFTY, date=sdate)
 
 ub = UniverseBucketing(region)
 ```
@@ -429,15 +420,11 @@ ub = UniverseBucketing(region)
 UniverseBucketing(region: Region = Region("IN"))
 ```
 
-| Parameter    | Type       | Description                    |
-| ------------ | ---------- | ------------------------------ |
-| `region`   | `Region` | Region used for business dates (default: `Region("IN")`) |
-
 ### How bucketing works
 
-- **One row per input ukey.** Every method returns a row for each ukey in `univ`. A security that cannot be bucketed (no data on the date) gets `"Unknown"` (`cns.UNKNOWN`) in place of a bucket.
-- **No look-ahead.** ADTV, market cap, and earnings dates are taken from the business day **before** `date`. Risk uses `date`.
-- **Quantile buckets run from small to large.** Where `num_buckets` applies, buckets are labelled `1` … `num_buckets`, and `1` holds the **lowest** values (smallest market cap, least liquid, lowest risk).
+- **One row per input ukey.** Every method returns a row for each ukey in `univ`. A security that cannot be bucketed (no data on the date) gets `"Unknown"` (`cns.UNKNOWN`).
+- **No look-ahead.** ADTV, market cap and earnings dates are taken from the business day **before** `date`. Risk uses `date`.
+- **Quantile buckets run from small to large.** Where `num_buckets` applies, buckets are `1` … `num_buckets`, and `1` holds the **lowest** values (smallest market cap, least liquid, lowest risk).
 - **`ref_univ` sets the comparison group.** By default the quantile cut-offs are computed within `univ` alone. Pass a `UniverseType` (e.g. `UniverseType.NIFTY500`) to compute them over that universe plus `univ`; the result is still returned only for `univ`. This keeps buckets comparable when `univ` is small, such as a 30-stock portfolio.
 
 ### Methods
@@ -454,29 +441,28 @@ Buckets securities by market cap. There are three modes:
 
 The standard classes and fixed bands rank against the whole market, so `num_buckets` and `ref_univ` apply only in quantile mode. If both flags are `True`, `use_standardized_buckets` wins.
 
-| Parameter                    | Type             | Description                                                            |
-| ---------------------------- | ---------------- | ---------------------------------------------------------------------- |
-| `date`                     | `DateTime`     | Reference date                                                         |
-| `univ`                     | `List[int]`    | Security keys to bucket                                                |
-| `num_buckets`              | `int`          | Number of quantile buckets (default: `5`)                            |
-| `ref_univ`                 | `UniverseType` | Universe used to set quantile cut-offs (optional)                      |
-| `use_standardized_buckets` | `bool`         | Use Large / Mid / Small Cap classes (default: `False`)               |
-| `in_crores`                | `bool`         | Use fixed market-cap bands in ₹ crores (default: `False`)            |
+| Parameter                    | Type             | Description                                                |
+| ---------------------------- | ---------------- | ---------------------------------------------------------- |
+| `date`                     | `DateTime`     | Reference date                                             |
+| `univ`                     | `List[int]`    | Security keys to bucket                                    |
+| `num_buckets`              | `int`          | Number of quantile buckets (default: `5`)                |
+| `ref_univ`                 | `UniverseType` | Universe used to set quantile cut-offs (optional)          |
+| `use_standardized_buckets` | `bool`         | Use Large / Mid / Small Cap classes (default: `False`)   |
+| `in_crores`                | `bool`         | Use fixed market-cap bands in ₹ crores (default: `False`) |
 
 ```python
-df = ub.by_market_cap(
-    date=sdate,
-    univ=ukeys,
-    use_standardized_buckets=True,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.MARKET_CAP]   (col.MARKET_CAP holds the bucket)
+df = ub.by_market_cap(date=sdate, univ=ukeys, use_standardized_buckets=True)
+# returns pd.DataFrame -> ["msymbol_ukey", "market_cap"]   ("market_cap" holds the bucket)
+#    msymbol_ukey market_cap
+# 0         47253  Large Cap
+# 1         78194    Mid Cap
 ```
 
 ---
 
 #### `by_adtv(date, univ, num_buckets=5, ref_univ=None, lookback_period=63)`
 
-Buckets securities into quantiles of Average Daily Trading Volume (multi-exchange, by value) over `lookback_period` trading days.
+Buckets securities into quantiles of Average Daily Trading Volume (by value, across exchanges) over `lookback_period` trading days.
 
 | Parameter           | Type             | Description                                       |
 | ------------------- | ---------------- | ------------------------------------------------- |
@@ -487,13 +473,8 @@ Buckets securities into quantiles of Average Daily Trading Volume (multi-exchang
 | `lookback_period` | `int`          | ADTV lookback in trading days (default: `63`)   |
 
 ```python
-df = ub.by_adtv(
-    date=sdate,
-    univ=ukeys,
-    num_buckets=5,
-    ref_univ=UniverseType.NIFTY500,
-)
-# returns pd.DataFrame -> [col.UNDERLYING_MSYMBOL_UKEY, col.ADTV, col.MSYMBOL_UKEY]   (col.ADTV holds the bucket, 1 = least liquid)
+df = ub.by_adtv(date=sdate, univ=ukeys, num_buckets=5, ref_univ=UniverseType.NIFTY500)
+# returns pd.DataFrame -> ["underlying_msymbol_ukey", "adtv", "msymbol_ukey"]   ("adtv" holds the bucket, 1 = least liquid)
 ```
 
 ---
@@ -502,46 +483,38 @@ df = ub.by_adtv(
 
 Buckets securities into quantiles of risk-model volatility.
 
-| Parameter       | Type             | Description                                                                 |
-| --------------- | ---------------- | --------------------------------------------------------------------------- |
-| `date`        | `DateTime`     | Reference date                                                              |
-| `univ`        | `List[int]`    | Security keys to bucket                                                     |
-| `risk_model`  | `str`          | Risk model name (default: `"INEC1"`)                                      |
-| `risk_type`   | `str`          | `col.TRISK` (total risk, default) or `col.SRISK` (specific / idiosyncratic risk) |
-| `num_buckets` | `int`          | Number of quantile buckets (default: `5`)                                 |
-| `ref_univ`    | `UniverseType` | Universe used to set quantile cut-offs (optional)                           |
+| Parameter       | Type             | Description                                                                         |
+| --------------- | ---------------- | ----------------------------------------------------------------------------------- |
+| `date`        | `DateTime`     | Reference date                                                                      |
+| `univ`        | `List[int]`    | Security keys to bucket                                                             |
+| `risk_model`  | `str`          | Risk model name (default: `"INEC1"`)                                              |
+| `risk_type`   | `str`          | `col.TRISK` (total risk, default) or `col.SRISK` (specific / idiosyncratic risk). Anything else raises a `ValueError` |
+| `num_buckets` | `int`          | Number of quantile buckets (default: `5`)                                         |
+| `ref_univ`    | `UniverseType` | Universe used to set quantile cut-offs (optional)                                   |
 
 ```python
-df = ub.by_risk(
-    date=sdate,
-    univ=ukeys,
-    risk_type=col.SRISK,
-    num_buckets=3,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, <risk_type>]   (e.g. col.SRISK holds the bucket, 1 = lowest risk)
+df = ub.by_risk(date=sdate, univ=ukeys, risk_type=col.SRISK, num_buckets=3)
+# returns pd.DataFrame -> ["msymbol_ukey", "srisk"]   ("srisk" holds the bucket, 1 = lowest risk)
 ```
-
-Any other `risk_type` raises a `ValueError`.
 
 ---
 
 #### `by_industry_level(date, univ, category=col.GICS_SECTOR)`
 
-Returns the GICS classification of each security.
+The GICS classification of each security.
 
-| Parameter    | Type          | Description                                                                                  |
-| ------------ | ------------- | -------------------------------------------------------------------------------------------- |
-| `date`     | `DateTime`  | Reference date                                                                               |
-| `univ`     | `List[int]` | Security keys to bucket                                                                      |
-| `category` | `str`       | `col.GICS_SECTOR` (default), `col.GICS_GROUP`, `col.GICS_INDUSTRY`, or `col.GICS_SUB_INDUSTRY` |
+| Parameter    | Type          | Description                                                                                      |
+| ------------ | ------------- | ------------------------------------------------------------------------------------------------ |
+| `date`     | `DateTime`  | Reference date                                                                                   |
+| `univ`     | `List[int]` | Security keys                                                                                    |
+| `category` | `str`       | `col.GICS_SECTOR` (default), `col.GICS_GROUP`, `col.GICS_INDUSTRY` or `col.GICS_SUB_INDUSTRY` |
 
 ```python
-df = ub.by_industry_level(
-    date=sdate,
-    univ=ukeys,
-    category=col.GICS_INDUSTRY,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, <category>]
+df = ub.by_industry_level(date=sdate, univ=ukeys, category=col.GICS_INDUSTRY)
+# returns pd.DataFrame -> ["msymbol_ukey", "gics_industry"]
+#    msymbol_ukey                     gics_industry
+# 0         47253  Trading Companies & Distributors
+# 1         78194  Health Care Providers & Services
 ```
 
 ---
@@ -550,21 +523,16 @@ df = ub.by_industry_level(
 
 Flags securities whose nearest earnings release (previous or upcoming quarter) is within `[window_start_days, window_end_days]` days of `date`. Negative values are days before the release, positive values days after.
 
-| Parameter             | Type          | Description                               |
-| --------------------- | ------------- | ----------------------------------------- |
-| `date`              | `DateTime`  | Reference date                            |
-| `univ`              | `List[int]` | Security keys to check                    |
-| `window_start_days` | `int`       | Start of the window (default: `-5`)     |
-| `window_end_days`   | `int`       | End of the window (default: `5`)        |
+| Parameter             | Type          | Description                           |
+| --------------------- | ------------- | ------------------------------------- |
+| `date`              | `DateTime`  | Reference date                        |
+| `univ`              | `List[int]` | Security keys to check                |
+| `window_start_days` | `int`       | Start of the window (default: `-5`) |
+| `window_end_days`   | `int`       | End of the window (default: `5`)    |
 
 ```python
-df = ub.by_earnings_window(
-    date=sdate,
-    univ=ukeys,
-    window_start_days=-5,
-    window_end_days=5,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.EARNINGS]   (bool: True = inside the window)
+df = ub.by_earnings_window(date=DateTime("20240722"), univ=ukeys, window_start_days=-5, window_end_days=5)
+# returns pd.DataFrame -> ["msymbol_ukey", "earnings"]   (bool: True = inside the window)
 ```
 
 ---
@@ -573,35 +541,26 @@ df = ub.by_earnings_window(
 
 Flags securities that listed within the last `holding_period_days` business days, up to and including `date`.
 
-| Parameter               | Type          | Description                                     |
-| ----------------------- | ------------- | ----------------------------------------------- |
-| `date`                | `DateTime`  | Reference date                                  |
-| `univ`                | `List[int]` | Security keys to check                          |
+| Parameter               | Type          | Description                                      |
+| ----------------------- | ------------- | ------------------------------------------------ |
+| `date`                | `DateTime`  | Reference date                                   |
+| `univ`                | `List[int]` | Security keys to check                           |
 | `holding_period_days` | `int`       | Window length in business days (default: `21`) |
 
 ```python
-df = ub.by_ipo_window(
-    date=sdate,
-    univ=ukeys,
-    holding_period_days=21,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.IPO_WINDOW]   ("In IPO Window [21D]" or "Not in IPO Window")
+df = ub.by_ipo_window(date=sdate, univ=ukeys, holding_period_days=21)
+# returns pd.DataFrame -> ["msymbol_ukey", "ipo_window"]   ("In IPO Window [21D]" or "Not in IPO Window")
 ```
 
 ---
 
 #### `by_financial_type(date, univ)`
 
-Returns the instrument type of each security (e.g. equity, futures). The cash ukey (`cns.CASH_MSYMBOL_UKEY`, `-1`) is labelled `"Cash"`, so portfolio weights that include cash can be grouped directly.
-
-| Parameter | Type          | Description             |
-| --------- | ------------- | ----------------------- |
-| `date`  | `DateTime`  | Reference date          |
-| `univ`  | `List[int]` | Security keys to bucket |
+The instrument type of each security (e.g. `"Common Stock"`, `"Future"`, `"Option"`, `"Index"`). The cash ukey (`cns.CASH_MSYMBOL_UKEY`, `-1`) is labelled `"Cash"`, so portfolio weights that include cash can be grouped directly.
 
 ```python
-df = ub.by_financial_type(date=sdate, univ=ukeys)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.FINANCIAL_TYPE_NAME]
+df = ub.by_financial_type(date=sdate, univ=ukeys + [cns.CASH_MSYMBOL_UKEY])
+# returns pd.DataFrame -> ["msymbol_ukey", "financial_type_name"]
 ```
 
 ---
@@ -610,527 +569,410 @@ df = ub.by_financial_type(date=sdate, univ=ukeys)
 
 Two methods give a fixed set of named groupings with fixed settings, so results line up across portfolios and dates. `category` must be one of:
 
-| `category`             | Bucket values                                  | Built from                                                                 |
-| ---------------------- | ---------------------------------------------- | -------------------------------------------------------------------------- |
-| `"Market Cap"`         | `"Large Cap"`, `"Mid Cap"`, `"Small Cap"`      | `by_market_cap(use_standardized_buckets=True)`                           |
-| `"Liquidity"`          | `"Low"`, `"Medium"`, `"High"`                  | `by_adtv` — 3 buckets, 63-day lookback, `ref_univ=UniverseType.RM_STANDARD` |
-| `"Total Risk"`         | `"Low"`, `"Medium"`, `"High"`                  | `by_risk` — `col.TRISK`, `"INEC1"`, 3 buckets, `ref_univ=UniverseType.RM_STANDARD` |
-| `"Idiosyncratic Risk"` | `"Low"`, `"Medium"`, `"High"`                  | `by_risk` — `col.SRISK`, `"INEC1"`, 3 buckets, `ref_univ=UniverseType.RM_STANDARD` |
-| `"Sector"`             | GICS sector names                              | `by_industry_level(category=col.GICS_SECTOR)`                            |
-| `"Industry"`           | GICS industry names                            | `by_industry_level(category=col.GICS_INDUSTRY)`                          |
+| `category`             | Bucket values                               | Built from                                                                           |
+| ---------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `"Market Cap"`         | `"Large Cap"`, `"Mid Cap"`, `"Small Cap"`   | `by_market_cap(use_standardized_buckets=True)`                                     |
+| `"Liquidity"`          | `"Low"`, `"Medium"`, `"High"`               | `by_adtv` — 3 buckets, 63-day lookback, `ref_univ=UniverseType.RM_STANDARD`       |
+| `"Total Risk"`         | `"Low"`, `"Medium"`, `"High"`               | `by_risk` — `col.TRISK`, `"INEC1"`, 3 buckets, `ref_univ=UniverseType.RM_STANDARD` |
+| `"Idiosyncratic Risk"` | `"Low"`, `"Medium"`, `"High"`               | `by_risk` — `col.SRISK`, `"INEC1"`, 3 buckets, `ref_univ=UniverseType.RM_STANDARD` |
+| `"Sector"`             | GICS sector names                           | `by_industry_level(category=col.GICS_SECTOR)`                                      |
+| `"Industry"`           | GICS industry names                         | `by_industry_level(category=col.GICS_INDUSTRY)`                                    |
 
 Any other `category` raises a `ValueError`.
 
 #### `get_standard_category_data(date, category, univ)`
 
-Returns the bucket of each security for one standard category.
-
-| Parameter    | Type          | Description                          |
-| ------------ | ------------- | ------------------------------------ |
-| `date`     | `DateTime`  | Reference date                       |
-| `category` | `str`       | One of the standard categories above |
-| `univ`     | `List[int]` | Security keys to bucket              |
+The bucket of each security for one standard category.
 
 ```python
-df = ub.get_standard_category_data(
-    date=sdate,
-    category="Liquidity",
-    univ=ukeys,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.BUCKET]
+df = ub.get_standard_category_data(date=sdate, category="Liquidity", univ=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "bucket"]
 ```
-
----
 
 #### `get_securities_in_standard_category_bucket(date, category, bucket, univ)`
 
-Returns the ukeys in `univ` that fall in one bucket of a standard category.
-
-| Parameter    | Type          | Description                                          |
-| ------------ | ------------- | ---------------------------------------------------- |
-| `date`     | `DateTime`  | Reference date                                       |
-| `category` | `str`       | One of the standard categories above                 |
-| `bucket`   | `str`       | Bucket value, e.g. `"Mid Cap"`, `"High"`, `"Financials"` |
-| `univ`     | `List[int]` | Security keys to filter                              |
+The ukeys in `univ` that fall in one bucket of a standard category.
 
 ```python
-mid_caps = ub.get_securities_in_standard_category_bucket(
-    date=sdate,
-    category="Market Cap",
-    bucket="Mid Cap",
-    univ=ukeys,
+financials = ub.get_securities_in_standard_category_bucket(
+    date=sdate, category="Sector", bucket="Financials", univ=ukeys,
 )
-# returns List[int]
+# returns List[int] -> [141908, 147955, 576716, ...]
 ```
 
 ---
 
 ## MarketData
 
-Fetch price, volume, return, market cap, futures, options, delivery percentage, and block and bulk deal data for securities.
+Prices, volumes, liquidity, market cap and returns of securities, plus futures, options, the F&O ban list, delivery percentage, and block and bulk deals.
 
 ```python
-from mtech import MarketData
-from mtech import Universe
-from mtech import DateTime
-from mtech import Region
+from mtech import MarketData, Universe, DateUtils, DateTime, Region
 from mtech import columns as col
-from mtech.enums import UniverseType
-from mtech.enums import VOLUME_TYPE
-from mtech.enums import FuturesTerm
-from mtech.enums import OptionType
+from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType
 
 region = Region("IN")
-sdate  = DateTime("20240101")
-edate  = DateTime("20240630")
-
-univ   = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys  = univ[col.MSYMBOL_UKEY].tolist()
+sdate  = DateTime("20240628")
+edate  = DateTime("20240731")
+ukeys  = Universe(region).get_ukeys(univ_type=UniverseType.NIFTY, date=sdate)
+reliance = 1162500    # RELIANCE - see Quick Start for looking up a ukey
 
 md = MarketData()
 ```
 
-### Methods
+Daily methods return one row per date and security for the dates and ukeys asked for; a security with no data on a date (not trading, not yet listed) has no row.
 
-#### `get_unadjusted_price(date_times, ukeys)`
+### Prices and returns
 
-| Parameter      | Type               | Description            |
-| -------------- | ------------------ | ---------------------- |
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys`      | `List[int]`      | List of security keys  |
+#### `get_unadjusted_price(date_times, ukeys)` / `get_adjusted_price(date_times, ukeys)`
 
-```python
-df = md.get_unadjusted_price(
-    date_times=[sdate],
-    ukeys=ukeys
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.HIGH_PRICE, col.LOW_PRICE, col.OPEN_PRICE, col.CLOSE_PRICE]
-```
+Daily OHLC prices. **Unadjusted** prices are as traded on the day. **Adjusted** prices are restated for every later split, bonus, demerger and rights issue, so the series is continuous across corporate actions (they differ from unadjusted prices only on dates before such an event) - use adjusted prices for returns and charts, unadjusted prices to match exchange prints.
 
----
-
-#### `get_adjusted_price(date_times, ukeys)`
-
-| Parameter      | Type               | Description            |
-| -------------- | ------------------ | ---------------------- |
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys`      | `List[int]`      | List of security keys  |
+| Parameter      | Type               | Description             |
+| -------------- | ------------------ | ----------------------- |
+| `date_times` | `List[DateTime]` | Dates to query          |
+| `ukeys`      | `List[int]`      | Security keys           |
 
 ```python
-df = md.get_adjusted_price(
-    date_times=[sdate],
-    ukeys=ukeys
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.HIGH_PRICE, col.LOW_PRICE, col.OPEN_PRICE, col.CLOSE_PRICE]
+df = md.get_adjusted_price(date_times=[sdate, DateTime("20240701")], ukeys=ukeys)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "high_price", "low_price", "open_price", "close_price"]
+#    datetime  msymbol_ukey  high_price  low_price  open_price  close_price
+# 0  20240628       47253.0  3113.93754  3060.6643  3092.65734   3080.19946
 ```
 
 ---
 
 #### `get_daily_returns(date_times, ukeys)`
 
-| Parameter      | Type               | Description            |
-| -------------- | ------------------ | ---------------------- |
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys`      | `List[int]`      | List of security keys  |
+Daily total returns (as fractions: `0.01` = 1%), adjusted for corporate actions.
 
 ```python
-df = md.get_daily_returns(
-    date_times=[sdate],
-    ukeys=ukeys
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.RETURN, col.RETURN_CTO, col.RETURN_OTC]
+df = md.get_daily_returns(date_times=[sdate], ukeys=ukeys)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "return", "return_cto", "return_otc"]
 ```
+
+| Column         | Meaning                                         |
+| -------------- | ----------------------------------------------- |
+| `return`     | Close-to-close: previous close to today's close |
+| `return_cto` | Close-to-open: previous close to today's open   |
+| `return_otc` | Open-to-close: today's open to today's close    |
 
 ---
 
-#### `get_unadjusted_volume(date_times, ukeys, volume_type)`
+#### `get_cumulative_daily_returns(start_date, end_date, ukeys, daily_ret_winz_lb=-10.0, daily_ret_winz_ub=10.0)`
 
-| Parameter       | Type               | Description                                                              |
-| --------------- | ------------------ | ------------------------------------------------------------------------ |
-| `date_times`  | `List[DateTime]` | List of dates to query                                                   |
-| `ukeys`       | `List[int]`      | List of security keys                                                    |
-| `volume_type` | `VOLUME_TYPE`    | Volume aggregation type (default: `VOLUME_TYPE.MULTI_EXCHANGE_VOLUME`) |
+Compounded return of each security over a date range: `prod(1 + daily return) - 1`. Daily returns outside `[daily_ret_winz_lb, daily_ret_winz_ub]` are clipped first, to guard against bad prints.
+
+| Parameter             | Type          | Description                                          |
+| --------------------- | ------------- | ---------------------------------------------------- |
+| `start_date`        | `DateTime`  | First day of the range                               |
+| `end_date`          | `DateTime`  | Last day of the range                                |
+| `ukeys`             | `List[int]` | Security keys                                        |
+| `daily_ret_winz_lb` | `float`     | Lowest daily return used (default: `-10.0`)        |
+| `daily_ret_winz_ub` | `float`     | Highest daily return used (default: `10.0`)        |
 
 ```python
-df = md.get_unadjusted_volume(
-    date_times=[sdate],
-    ukeys=ukeys,
-    volume_type=VOLUME_TYPE.EXCHANGE_VOLUME,
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.VOLUME_SHS, col.VOLUME_NTL]
+df = md.get_cumulative_daily_returns(start_date=sdate, end_date=edate, ukeys=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "missing_data_percentage", "return"]
+#    msymbol_ukey  missing_data_percentage    return
+# 0       47253.0                      0.0 -0.001811
 ```
+
+`missing_data_percentage` is the share of business days in the range with no return for the security.
 
 ---
 
-#### `get_adjusted_volume(date_times, ukeys, volume_type)`
+### Volume, liquidity and size
 
-| Parameter       | Type               | Description                                                              |
-| --------------- | ------------------ | ------------------------------------------------------------------------ |
-| `date_times`  | `List[DateTime]` | List of dates to query                                                   |
-| `ukeys`       | `List[int]`      | List of security keys                                                    |
-| `volume_type` | `VOLUME_TYPE`    | Volume aggregation type (default: `VOLUME_TYPE.MULTI_EXCHANGE_VOLUME`) |
+#### `get_unadjusted_volume(date_times, ukeys, volume_type=VOLUME_TYPE.MULTI_EXCHANGE_VOLUME)` / `get_adjusted_volume(...)`
+
+Daily traded volume. Adjusted volume is restated for later splits and bonuses (the events that change the share count).
+
+| Parameter       | Type               | Description                                                                                        |
+| --------------- | ------------------ | -------------------------------------------------------------------------------------------------- |
+| `date_times`  | `List[DateTime]` | Dates to query                                                                                     |
+| `ukeys`       | `List[int]`      | Security keys                                                                                      |
+| `volume_type` | `VOLUME_TYPE`    | `MULTI_EXCHANGE_VOLUME` (NSE + BSE, default) or `EXCHANGE_VOLUME` (primary exchange, NSE, only). `MULTI_INSTRUMENT_VOLUME` is not supported yet |
 
 ```python
-df = md.get_adjusted_volume(
-    date_times=[sdate],
-    ukeys=ukeys,
-    volume_type=VOLUME_TYPE.MULTI_EXCHANGE_VOLUME,
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.VOLUME_SHS, col.VOLUME_NTL]
+df = md.get_unadjusted_volume(date_times=[sdate], ukeys=ukeys, volume_type=VOLUME_TYPE.EXCHANGE_VOLUME)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "volume_shs", "volume_ntl"]
+#    datetime  msymbol_ukey  volume_shs   volume_ntl
+# 0  20240628       47253.0    960905.0  3060.230006
 ```
+
+`volume_shs` is the number of shares traded; `volume_ntl` the value traded in ₹ lakhs.
 
 ---
 
-#### `get_adtv(date_times, ukeys, volume_type, lookback_days)`
+#### `get_adtv(date_times, ukeys, volume_type=VOLUME_TYPE.MULTI_EXCHANGE_VOLUME, lookback_days=63)`
 
-Returns Average Daily Trading Volume (ADTV) over a lookback window. Default lookback is 63 days.
-
-| Parameter         | Type               | Description                                                              |
-| ----------------- | ------------------ | ------------------------------------------------------------------------ |
-| `date_times`    | `List[DateTime]` | List of dates to query                                                   |
-| `ukeys`         | `List[int]`      | List of security keys                                                    |
-| `volume_type`   | `VOLUME_TYPE`    | Volume aggregation type (default: `VOLUME_TYPE.MULTI_EXCHANGE_VOLUME`) |
-| `lookback_days` | `int`            | Lookback window in trading days (default: `63`)                        |
+Average Daily Traded Value over the `lookback_days` trading days up to each date - the standard liquidity measure.
 
 ```python
-df = md.get_adtv(
-    date_times=[sdate],
-    ukeys=ukeys,
-    volume_type=VOLUME_TYPE.MULTI_EXCHANGE_VOLUME,
-    lookback_days=63
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.ADTV]
+df = md.get_adtv(date_times=[sdate], ukeys=ukeys, lookback_days=63)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "adtv"]   (₹ lakhs per day)
 ```
 
 ---
 
 #### `get_market_cap(date_times, ukeys)`
 
-| Parameter      | Type               | Description            |
-| -------------- | ------------------ | ---------------------- |
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys`      | `List[int]`      | List of security keys  |
-
 ```python
-df = md.get_market_cap(
-    date_times=[sdate],
-    ukeys=ukeys
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.SHARES_OUTSTANDING, col.MARKET_CAP]
+df = md.get_market_cap(date_times=[sdate], ukeys=ukeys)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "shares_outstanding", "market_cap"]
+#    datetime  msymbol_ukey  shares_outstanding    market_cap
+# 0  20240628       47253.0         1140.001121  3.621955e+06
 ```
+
+`shares_outstanding` is in millions of shares; `market_cap` in ₹ millions (Adani Enterprises above: ₹3.62 lakh crore).
 
 ---
 
-#### `get_cumulative_daily_returns(start_date, end_date, ukeys, daily_ret_winz_lb, daily_ret_winz_ub)`
+### Futures
 
-Returns cumulative daily returns over a date range. Supports winsorization bounds (default: -10.0 to +10.0).
+#### `get_futures_price(date_times, ukeys, futures_terms=None)`
 
-| Parameter             | Type          | Description                                    |
-| --------------------- | ------------- | ---------------------------------------------- |
-| `start_date`        | `DateTime`  | Start of the date range                        |
-| `end_date`          | `DateTime`  | End of the date range                          |
-| `ukeys`             | `List[int]` | List of security keys                          |
-| `daily_ret_winz_lb` | `float`     | Lower winsorization bound (default: `-10.0`) |
-| `daily_ret_winz_ub` | `float`     | Upper winsorization bound (default: `10.0`)  |
+OHLC prices and open interest of the near-month, next-month and far-month futures of each underlying. The contracts trading on a date are ranked by expiry: the nearest-expiring is near-month, the next is next-month, the one after far-month.
 
-```python
-df = md.get_cumulative_daily_returns(
-    start_date=sdate,
-    end_date=edate,
-    ukeys=ukeys,
-    daily_ret_winz_lb=-10.0,
-    daily_ret_winz_ub=10.0
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.MISSING_DATA_PERCENTAGE, col.RETURN]
-```
-
-#### `get_futures_price(date_times, ukeys, futures_terms)`
-
-Returns OHLC prices and open interest of the near-month, next-month and far-month futures contracts for each underlying. Contracts trading on a date are ranked by expiration date: the nearest-expiring is near-month, the next is next-month, the one after is far-month.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys` | `List[int]` | Security keys of the underlying (e.g. a stock or index). A stock's ukey is mapped to its underlying automatically |
-| `futures_terms` | `List[FuturesTerm]` | Terms to return (default: all three — `NEAR_MONTH`, `NEXT_MONTH`, `FAR_MONTH`) |
+| Parameter         | Type                | Description                                                                                      |
+| ----------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
+| `date_times`    | `List[DateTime]`  | Dates to query                                                                                   |
+| `ukeys`         | `List[int]`       | Ukeys of the underlyings (stocks or indices). A stock's ukey is mapped to its underlying automatically |
+| `futures_terms` | `List[FuturesTerm]` | Terms to return (default: all three — `NEAR_MONTH`, `NEXT_MONTH`, `FAR_MONTH`)              |
 
 ```python
-df = md.get_futures_price(
-    date_times=[sdate],
-    ukeys=ukeys,
-    futures_terms=[FuturesTerm.NEAR_MONTH, FuturesTerm.NEXT_MONTH, FuturesTerm.FAR_MONTH]
-)
-# returns pd.DataFrame -> [col.DATETIME, col.UNDERLYING_MSYMBOL_UKEY, col.UNDERLYING_MSYMBOL, col.FUTURES_TERM, col.MSYMBOL_UKEY, col.MSYMBOL, col.EXPIRATION_DATE, col.OPEN_INTEREST, col.HIGH_PRICE, col.LOW_PRICE, col.OPEN_PRICE, col.CLOSE_PRICE]
+df = md.get_futures_price(date_times=[sdate], ukeys=[reliance])
+# returns pd.DataFrame -> ["datetime", "underlying_msymbol_ukey", "underlying_msymbol", "futures_term", "msymbol_ukey", "msymbol",
+#                          "expiration_date", "open_interest", "high_price", "low_price", "open_price", "close_price"]
+#    datetime underlying_msymbol futures_term  msymbol_ukey                 msymbol expiration_date  open_interest  close_price
+# 0  20240628       RELIANCE-NSE   near_month     1164396.0  RELIANCE25JUL24FUT-NFO        20240725     30536500.0      3151.45
+# 1  20240628       RELIANCE-NSE   next_month     1170365.0  RELIANCE29AUG24FUT-NFO        20240829      6102750.0      3167.40
+# 2  20240628       RELIANCE-NSE    far_month     1166573.0  RELIANCE26SEP24FUT-NFO        20240926        23500.0      3186.60
 ```
 
-- One row per date, underlying and term. `col.FUTURES_TERM` holds `"near_month"`, `"next_month"` or `"far_month"`; `col.MSYMBOL_UKEY` / `col.MSYMBOL` identify the futures contract.
-- Prices are unadjusted. `col.OPEN_INTEREST` is in shares, not lots.
+- One row per date, underlying and term; `msymbol_ukey` / `msymbol` identify the futures contract.
+- Prices are unadjusted. `open_interest` is in shares, not lots.
 - Underlyings with no futures on a date return no rows; underlyings with fewer than three contracts return fewer rows.
 
 ---
 
-#### `get_futures_returns(date_times, ukeys, futures_terms)`
+#### `get_futures_returns(date_times, ukeys, futures_terms=None)`
 
-Returns daily returns of the near-month, next-month and far-month futures contracts for each underlying. Each return is for the same contract over the day (previous close to close), so there is no jump when the near-month contract rolls over at expiry.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys` | `List[int]` | Security keys of the underlying (e.g. a stock or index). A stock's ukey is mapped to its underlying automatically |
-| `futures_terms` | `List[FuturesTerm]` | Terms to return (default: all three — `NEAR_MONTH`, `NEXT_MONTH`, `FAR_MONTH`) |
+Daily returns of the near-, next- and far-month futures. Each return is for the same contract over the day (previous close to close), so there is no jump when the near-month contract rolls over at expiry.
 
 ```python
-df = md.get_futures_returns(
-    date_times=[sdate],
-    ukeys=ukeys,
-    futures_terms=[FuturesTerm.NEAR_MONTH]
-)
-# returns pd.DataFrame -> [col.DATETIME, col.UNDERLYING_MSYMBOL_UKEY, col.UNDERLYING_MSYMBOL, col.FUTURES_TERM, col.MSYMBOL_UKEY, col.MSYMBOL, col.EXPIRATION_DATE, col.OPEN_INTEREST, col.RETURN, col.RETURN_CTO, col.RETURN_OTC]
+df = md.get_futures_returns(date_times=[sdate], ukeys=[reliance], futures_terms=[FuturesTerm.NEAR_MONTH])
+# returns pd.DataFrame -> ["datetime", "underlying_msymbol_ukey", "underlying_msymbol", "futures_term", "msymbol_ukey", "msymbol",
+#                          "expiration_date", "open_interest", "return", "return_cto", "return_otc"]
 ```
 
-- `col.RETURN` is close-to-close, `col.RETURN_CTO` close-to-open, `col.RETURN_OTC` open-to-close — same as `get_daily_returns`.
+- `return`, `return_cto`, `return_otc` are close-to-close, close-to-open and open-to-close, as in `get_daily_returns`.
 - On a contract's first trading day there is no previous close, so its return is `0`.
 
 ---
 
-#### `get_options_chain(as_on_date, ukeys, option_type, expiration_date)`
+### Options
 
-Returns the options chain for the given securities as on a single date.
+#### `get_options_chain(as_on_date, ukeys, option_type=None, expiration_date=None)`
 
-| Parameter | Type | Description |
-|---|---|---|
-| `as_on_date` | `DateTime` | Reference date |
-| `ukeys` | `List[int]` | List of security keys |
-| `option_type` | `OptionType` | Filter by option type (optional) |
-| `expiration_date` | `List[DateTime]` | Filter by expiration dates (optional). Pass a list, even for a single date |
+Every option contract on the given underlyings that traded on `as_on_date`, with its price, open interest and trading activity.
+
+| Parameter           | Type               | Description                                                              |
+| ------------------- | ------------------ | ------------------------------------------------------------------------ |
+| `as_on_date`      | `DateTime`       | Date of the chain                                                        |
+| `ukeys`           | `List[int]`      | Ukeys of the underlyings (stocks or indices)                             |
+| `option_type`     | `OptionType`     | `OptionType.CALL` or `OptionType.PUT` (optional; default both)       |
+| `expiration_date` | `List[DateTime]` | Only these expiries (optional). Pass a list, even for a single date      |
 
 ```python
-df = md.get_options_chain(
-    as_on_date=sdate,
-    ukeys=ukeys,
+chain = md.get_options_chain(
+    as_on_date=sdate, ukeys=[reliance],
+    option_type=OptionType.CALL, expiration_date=[DateTime("20240725")],
 )
-# returns pd.DataFrame
+# returns pd.DataFrame -> ["datetime", "underlying_msymbol_ukey", "underlying_msymbol", "msymbol_ukey", "msymbol", "expiration_date",
+#                          "strike_price", "option_type", "lot_size", "open_interest", "open_price", "high_price", "low_price",
+#                          "close_price", "volume_shs", "num_contracts", "num_trades", "notional_value_traded", "premium_value_traded"]
+#                       msymbol expiration_date  strike_price option_type  lot_size  open_interest  close_price  num_contracts
+# 0  RELIANCE25JUL242600CE-NFO        20240725        2600.0          CE     250.0         6500.0       510.00            1.0
+# 1  RELIANCE25JUL242700CE-NFO        20240725        2700.0          CE     250.0        41750.0       462.00           36.0
 ```
+
+`open_interest` and `volume_shs` are in units (shares); `num_contracts` is lots traded; `notional_value_traded` and `premium_value_traded` are in ₹.
 
 ---
 
-#### `get_options_returns(date_times, ukeys, option_type, expiration_date)`
+#### `get_options_returns(date_times, ukeys, option_type=None, expiration_date=None)`
 
-Returns options contract returns for each of the given dates.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys` | `List[int]` | List of security keys |
-| `option_type` | `OptionType` | Filter by option type (optional) |
-| `expiration_date` | `List[DateTime]` | Filter by expiration dates (optional). Pass a list, even for a single date |
+Daily returns of each option contract on each date (same filters as `get_options_chain`).
 
 ```python
-df = md.get_options_returns(
-    date_times=[sdate],
-    ukeys=ukeys,
-)
-# returns pd.DataFrame
+df = md.get_options_returns(date_times=[sdate], ukeys=[reliance], option_type=OptionType.PUT)
+# returns pd.DataFrame -> ["datetime", "underlying_msymbol_ukey", "underlying_msymbol", "msymbol_ukey", "msymbol", "expiration_date",
+#                          "strike_price", "option_type", "lot_size", "return", "return_cto", "return_otc"]
 ```
 
 ---
 
 #### `get_fno_ban_list(date_times)`
 
-Returns all securities in the NSE F&O ban period on each date (source: NSE daily `fo_secban` file). Takes no `ukeys` — it returns every banned security.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `date_times` | `List[DateTime]` | List of dates to query |
+All securities in the NSE F&O ban period on each date (source: NSE's daily `fo_secban` file). A security enters the ban when its open interest across F&O contracts exceeds 95% of the market-wide position limit; while banned, positions can only be reduced. Takes no `ukeys` - it returns every banned security.
 
 ```python
-df = md.get_fno_ban_list(
-    date_times=[sdate, edate]
-)
-# returns pd.DataFrame -> [col.DATETIME, col.UNDERLYING_MSYMBOL_UKEY, col.UNDERLYING_MSYMBOL, col.UNDERLYING_EXCHANGE_SYMBOL]
+df = md.get_fno_ban_list(date_times=[sdate, edate])
+# returns pd.DataFrame -> ["datetime", "underlying_msymbol_ukey", "underlying_msymbol", "underlying_exchange_symbol"]
 ```
 
-- One row per banned security per date. Dates with no securities in ban return no rows.
-- To flag futures in ban, merge on `[col.DATETIME, col.UNDERLYING_MSYMBOL_UKEY]` with the output of `get_futures_price` / `get_futures_returns`.
+- One row per banned security per date; dates with no securities in ban return no rows.
+- To flag futures in ban, merge on `["datetime", "underlying_msymbol_ukey"]` with the output of `get_futures_price` / `get_futures_returns`.
 
 ---
+
+### Delivery and large deals
 
 #### `delivery_percentage(date_times, ukeys=None)`
 
-Returns delivery percentage data: the share of traded quantity marked for delivery.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys` | `List[int]` | List of security keys (optional) |
+Traded quantity, quantity marked for delivery, and delivery % (0–100) for NSE common stocks. A high delivery % means more of the day's trading was by investors taking delivery rather than intraday traders.
 
 ```python
-df = md.delivery_percentage(
-    date_times=[sdate],
-    ukeys=ukeys
-)
-# returns pd.DataFrame
+df = md.delivery_percentage(date_times=[sdate], ukeys=ukeys)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "volume_shs", "deliverable_volume_shs", "delivery_pct"]
+#    datetime  msymbol_ukey  volume_shs  deliverable_volume_shs  delivery_pct
+# 0  20240628       47253.0    960905.0                397294.0         41.35
 ```
+
+Without `ukeys`, every NSE stock on the date is returned (~2,500 rows), including some whose symbol could not be mapped to a ukey (`msymbol_ukey` is NaN).
 
 ---
 
-#### `block_deal(date_times, ukeys=None)`
+#### `block_deal(date_times, ukeys=None)` / `bulk_deal(date_times, ukeys=None)`
 
-Returns block deals: large trades executed in the exchange's separate block deal window.
+NSE block and bulk deals in common stocks, one row per client trade.
 
-| Parameter | Type | Description |
-|---|---|---|
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys` | `List[int]` | List of security keys (optional) |
+- **Block deals** are single large trades (above SEBI's minimum block size) done in the exchange's separate block deal windows.
+- **Bulk deals** are disclosures where a client's total trades in a stock on a day exceed 0.5% of its listed shares.
 
 ```python
-df = md.block_deal(
-    date_times=[sdate],
-    ukeys=ukeys
-)
-# returns pd.DataFrame
+deals = md.block_deal(date_times=DateUtils().get_busdate_range(DateTime("20240601"), sdate, region))
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "client_name", "side", "quantity", "price"]
+#    datetime  msymbol_ukey            client_name  side   quantity  price
+# 0  20240604      633283.0          AASIA EXPORTS  SELL  1160000.0  804.0
+# 1  20240604      633283.0  HINDUJA GROUP LIMITED   BUY  1160000.0  804.0
+
+bulk = md.bulk_deal(date_times=[sdate])
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "client_name", "side", "quantity", "price", "remarks"]
 ```
 
----
-
-#### `bulk_deal(date_times, ukeys=None)`
-
-Returns bulk deals: trades where a client's total quantity in a stock exceeds 0.5% of its listed equity shares.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `date_times` | `List[DateTime]` | List of dates to query |
-| `ukeys` | `List[int]` | List of security keys (optional) |
-
-```python
-df = md.bulk_deal(
-    date_times=[sdate],
-    ukeys=ukeys
-)
-# returns pd.DataFrame
-```
+`side` is `"BUY"` or `"SELL"`; `quantity` is in shares and `price` in ₹. Without `ukeys`, all deals on the dates are returned.
 
 ---
 
 ## CorporateActions
 
-Fetch data on stock splits, bonuses, and dividends.
+Stock splits, bonuses and dividends.
 
 ```python
-from mtech import CorporateActions
-from mtech import Universe
-from mtech import DateTime
-from mtech import Region
+from mtech import CorporateActions, Universe, DateUtils, DateTime, Region
 from mtech import columns as col
 from mtech.enums import UniverseType
 
 region = Region("IN")
-sdate  = DateTime("20240101")
-edate  = DateTime("20240630")
-
-univ   = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys  = univ[col.MSYMBOL_UKEY].tolist()
+sdate  = DateTime("20240628")
+ukeys  = Universe(region).get_ukeys(univ_type=UniverseType.NIFTY500, date=sdate)
 
 ca = CorporateActions()
 ```
 
 ### Methods
 
-#### `get_splits_bonuses_data(date_times, ukeys, filter_for_fin_types)`
+#### `get_splits_bonuses_data(date_times, ukeys, filter_for_fin_types=None)`
 
-| Parameter                | Type               | Description                                            |
-| ------------------------ | ------------------ | ------------------------------------------------------ |
-| `date_times`           | `List[DateTime]` | List of dates to query                                 |
-| `ukeys`                | `List[int]`      | List of security keys                                  |
-| `filter_for_fin_types` | `bool`           | Filter results by financial instrument type (optional) |
+Splits and bonus issues that took effect (ex-date) on each of the dates. `split_ratio` is the number of new shares per old share: a 1:2 split (₹10 face value to ₹5) is `2.0`; a 1:1 bonus is also `2.0`.
+
+| Parameter                | Type               | Description                                                    |
+| ------------------------ | ------------------ | -------------------------------------------------------------- |
+| `date_times`           | `List[DateTime]` | Dates to check - usually every business day of a range         |
+| `ukeys`                | `List[int]`      | Security keys                                                  |
+| `filter_for_fin_types` | `bool`           | Keep only securities with a known instrument type (optional)   |
 
 ```python
-df = ca.get_splits_bonuses_data(
-    date_times=[sdate],
-    ukeys=ukeys,
-    filter_for_fin_types=True
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.SPLIT_RATIO]
+dates = DateUtils().get_busdate_range(DateTime("20240101"), sdate, region)
+df = ca.get_splits_bonuses_data(date_times=dates, ukeys=ukeys)
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "split_ratio"]
+#    datetime  msymbol_ukey  split_ratio
+# 0  20240105        963710         10.0
+# 1  20240110        373868          2.0
+```
+
+Dates without an action return no rows.
+
+---
+
+#### `get_cumulative_splits_bonuses_data(start_date, end_date, ukeys, filter_for_fin_types=None)`
+
+The combined effect of all splits and bonuses in a range: the product of the split ratios per security. Multiply a share count at `start_date` by it to get the equivalent count at `end_date`.
+
+```python
+df = ca.get_cumulative_splits_bonuses_data(start_date=DateTime("20240101"), end_date=sdate, ukeys=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "split_ratio"]   (only securities with an action in the range)
 ```
 
 ---
 
-#### `get_cumulative_splits_bonuses_data(start_date, end_date, ukeys, filter_for_fin_types)`
+#### `get_dividends_data(date_times, date_col=col.EX_DIVIDEND_DATE)`
 
-| Parameter                | Type          | Description                                            |
-| ------------------------ | ------------- | ------------------------------------------------------ |
-| `start_date`           | `DateTime`  | Start of the date range                                |
-| `end_date`             | `DateTime`  | End of the date range                                  |
-| `ukeys`                | `List[int]` | List of security keys                                  |
-| `filter_for_fin_types` | `bool`      | Filter results by financial instrument type (optional) |
+Dividends whose chosen date falls on one of `date_times`, for all securities.
 
-```python
-df = ca.get_cumulative_splits_bonuses_data(
-    start_date=sdate,
-    end_date=edate,
-    ukeys=ukeys
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.SPLIT_RATIO]
-```
-
----
-
-#### `get_dividends_data(date_times, date_col)`
-
-| Parameter      | Type               | Description                                                                                          |
-| -------------- | ------------------ | ---------------------------------------------------------------------------------------------------- |
-| `date_times` | `List[DateTime]` | List of dates to query                                                                               |
-| `date_col`   | `str`            | col.EX_DIVIDEND_DATE, col.DIVIDEND_RECORD_DATE, col.DIVIDEND_PAY_DATE, col.DIVIDEND_DECLARATION_DATE |
+| Parameter      | Type               | Description                                                                                                     |
+| -------------- | ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `date_times` | `List[DateTime]` | Dates to query                                                                                                  |
+| `date_col`   | `str`            | Which dividend date to match: `col.EX_DIVIDEND_DATE` (default), `col.DIVIDEND_RECORD_DATE` or `col.DIVIDEND_DECLARATION_DATE` |
 
 ```python
-df = ca.get_dividends_data(
-    date_times=[sdate],
-    date_col=col.DIVIDEND_DECLARATION_DATE
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.DATETIME, col.DIVIDEND_TYPE, col.DIVIDEND_PER_SHARE]
+dates = DateUtils().get_busdate_range(DateTime("20240601"), sdate, region)
+df = ca.get_dividends_data(date_times=dates)                     # by ex-dividend date
+# returns pd.DataFrame -> ["msymbol_ukey", "datetime", "dividend_type", "dividend_per_share", "datetime_formatted"]
+#    msymbol_ukey  datetime         dividend_type  dividend_per_share
+# 0         979.0  20240603   DividendType.ANNUAL                2.50
+# 1        1006.0  20240603  DividendType.INTERIM                4.17
 ```
+
+`datetime` is the date in `date_col`; `dividend_type` is annual, interim or special; `dividend_per_share` is in ₹. Filter on `msymbol_ukey` for particular securities.
 
 ---
 
 ## CorporateData
 
-Access financial statement metrics and shareholding data.
+Company financial statement metrics and shareholding pattern.
 
 ```python
-from mtech import CorporateData
-from mtech import Universe
-from mtech import DateTime
-from mtech import Region
-from mtech import columns as col
-from mtech.enums import UniverseType
-from mtech.enums import FinancialReportType
-from mtech.enums import FinancialReportPeriod
-from mtech.enums import FinancialReportMetric
+from mtech import CorporateData, Universe, DateTime, Region
+from mtech.enums import (UniverseType, FinancialReportType, FinancialReportPeriod,
+                         FinancialReportMetric, FinancialReportRawMetric)
 
-region = Region("IN")
-sdate  = DateTime("20240101")
-
-univ   = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys  = univ[col.MSYMBOL_UKEY].tolist()
+sdate = DateTime("20240628")
+ukeys = Universe(Region("IN")).get_ukeys(univ_type=UniverseType.NIFTY, date=sdate)
 
 cd = CorporateData()
 ```
 
+Financial data is point-in-time: `as_on_date` sees only results published by then, so backtests have no look-ahead. Amounts are in ₹ millions (Adani Enterprises' quarterly revenue of ₹29,180 crore shows as `291800.2`); per-share metrics are in ₹.
+
 ### Methods
 
-#### `get_financial_statement_metric_as_on_date(as_on_date, report_type, report_period, report_metric, ukeys, lookback_periods, fallback_to_annual)`
+#### `get_financial_statement_metric_as_on_date(as_on_date, report_type, report_period, report_metric, ukeys, lookback_periods=2, fallback_to_annual=False)`
 
-Fetches the most recent available value of a financial metric as of a given date.
+The most recent value of a financial metric known on `as_on_date`, per security.
 
-| Parameter              | Type                      | Description                                                                              |
-| ---------------------- | ------------------------- | ---------------------------------------------------------------------------------------- |
-| `as_on_date`         | `DateTime`              | Reference date                                                                           |
-| `report_type`        | `FinancialReportType`   | e.g. `FinancialReportType.INCOME_STATEMENT`, `FinancialReportType.BALANCE_SHEET`     |
-| `report_period`      | `FinancialReportPeriod` | e.g. `FinancialReportPeriod.QUARTERLY`, `FinancialReportPeriod.ANNUAL`               |
-| `report_metric`      | `FinancialReportMetric` | e.g. `FinancialReportMetric.TOTAL_REVENUE`, `FinancialReportMetric.PROFIT_AFTER_TAX` |
-| `ukeys`              | `List[int]`             | List of security keys                                                                    |
-| `lookback_periods`   | `int`                   | How many periods to look back (default: `2`)                                           |
-| `fallback_to_annual` | `bool`                  | Fall back to annual if quarterly unavailable (default: `False`)                        |
+| Parameter              | Type                      | Description                                                                                 |
+| ---------------------- | ------------------------- | ------------------------------------------------------------------------------------------- |
+| `as_on_date`         | `DateTime`              | Reference date                                                                              |
+| `report_type`        | `FinancialReportType`   | `INCOME_STATEMENT`, `BALANCE_SHEET` or `CASH_FLOW`                                    |
+| `report_period`      | `FinancialReportPeriod` | `QUARTERLY` or `ANNUAL` (other periods are not supported here)                          |
+| `report_metric`      | `FinancialReportMetric` | The metric, e.g. `TOTAL_REVENUE`, `NET_INCOME`, `TOTAL_ASSETS` - see [Enums](#financialreportmetric--financialreportrawmetric) |
+| `ukeys`              | `List[int]`             | Security keys                                                                               |
+| `lookback_periods`   | `int`                   | How many recent reporting periods to search for a value (default: `2`)                    |
+| `fallback_to_annual` | `bool`                  | For securities with no quarterly value, use the annual one instead (default: `False`)     |
 
 ```python
 df = cd.get_financial_statement_metric_as_on_date(
@@ -1139,696 +981,609 @@ df = cd.get_financial_statement_metric_as_on_date(
     report_period=FinancialReportPeriod.QUARTERLY,
     report_metric=FinancialReportMetric.TOTAL_REVENUE,
     ukeys=ukeys,
-    lookback_periods=2,
-    fallback_to_annual=True
+    fallback_to_annual=True,
 )
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.PERIOD, col.METRIC, col.VALUE, col.SOURCE]
+# returns pd.DataFrame -> ["msymbol_ukey", "period", "metric", "value", "source"]
+#    msymbol_ukey    period                               metric     value source
+# 0         47253  20240331  FinancialReportMetric.TOTAL_REVENUE  291800.2  cmots
 ```
+
+`period` is the reporting period end date; `source` the data vendor.
 
 ---
 
 #### `get_financial_statement_raw_metric_for_periods(as_on_date, report_type, report_period, report_metric, ukeys, periods)`
 
-Fetches raw metric values for specific reporting periods.
+The reported value of a line item for specific reporting periods (as known on `as_on_date`). Takes a `FinancialReportRawMetric` - the line item as reported - rather than the cleaned `FinancialReportMetric`.
 
-| Parameter         | Type                      | Description                                                                              |
-| ----------------- | ------------------------- | ---------------------------------------------------------------------------------------- |
-| `as_on_date`    | `DateTime`              | Reference date                                                                           |
-| `report_type`   | `FinancialReportType`   | e.g. `FinancialReportType.INCOME_STATEMENT`, `FinancialReportType.BALANCE_SHEET`     |
-| `report_period` | `FinancialReportPeriod` | e.g. `FinancialReportPeriod.QUARTERLY`, `FinancialReportPeriod.ANNUAL`               |
-| `report_metric` | `FinancialReportMetric` | e.g. `FinancialReportMetric.TOTAL_REVENUE`, `FinancialReportMetric.PROFIT_AFTER_TAX` |
-| `ukeys`         | `List[int]`             | List of security keys                                                                    |
-| `periods`       | `List[DateTime]`        | Specific reporting periods as DateTime objects                                           |
+| Parameter         | Type                         | Description                                          |
+| ----------------- | ---------------------------- | ---------------------------------------------------- |
+| `as_on_date`    | `DateTime`                 | Reference date                                       |
+| `report_type`   | `FinancialReportType`      | Statement                                            |
+| `report_period` | `FinancialReportPeriod`    | `QUARTERLY` or `ANNUAL`                          |
+| `report_metric` | `FinancialReportRawMetric` | The reported line item, e.g. `TOTAL_REVENUE`       |
+| `ukeys`         | `List[int]`                | Security keys                                        |
+| `periods`       | `List[DateTime]`           | Reporting period end dates, e.g. quarter ends        |
 
 ```python
 df = cd.get_financial_statement_raw_metric_for_periods(
     as_on_date=sdate,
     report_type=FinancialReportType.INCOME_STATEMENT,
     report_period=FinancialReportPeriod.QUARTERLY,
-    report_metric=FinancialReportMetric.REVENUE,
+    report_metric=FinancialReportRawMetric.TOTAL_REVENUE,
     ukeys=ukeys,
-    periods=[DateTime("20231231"), DateTime("20221231")],
+    periods=[DateTime("20240331"), DateTime("20231231")],
 )
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.PERIOD, col.METRIC, col.VALUE, col.SOURCE]
+# returns pd.DataFrame -> ["msymbol_ukey", "period", "metric", "value", "source"]   (one row per security and period)
 ```
 
 ---
 
-#### `get_share_holding_aggregate_data_as_on_date(as_on_date, ukeys, lookback_periods)`
+#### `get_share_holding_aggregate_data_as_on_date(as_on_date, ukeys, lookback_periods=2)`
 
-| Parameter            | Type          | Description                                    |
-| -------------------- | ------------- | ---------------------------------------------- |
-| `as_on_date`       | `DateTime`  | Reference date                                 |
-| `ukeys`            | `List[int]` | List of security keys                          |
-| `lookback_periods` | `int`       | How many periods to look back (default: `2`) |
+The latest shareholding pattern published by `as_on_date`: percentage of shares held by each holder category.
 
 ```python
-df = cd.get_share_holding_aggregate_data_as_on_date(
-    as_on_date=sdate,
-    ukeys=ukeys,
-    lookback_periods=2
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.DATETIME, col.PERIOD, col.DATA_AVAILABILITY_DATE, col.PROMOTER_SHAREHOLDING_PCT, col.RETAIL_SHAREHOLDING_PCT, col.FII_SHAREHOLDING_PCT, col.MF_SHAREHOLDING_PCT, col.OTHER_DOMESTIC_SHAREHOLDING_PCT, col.OTHERS_SHAREHOLDING_PCT, col.DII_SHAREHOLDING_PCT]
+df = cd.get_share_holding_aggregate_data_as_on_date(as_on_date=sdate, ukeys=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "datetime", "period", "data_availability_date",
+#                          "promoter_shareholding_pct", "retail_shareholding_pct", "fii_shareholding_pct", "mf_shareholding_pct",
+#                          "other_domestic_shareholding_pct", "others_shareholding_pct", "dii_shareholding_pct"]
+#    msymbol_ukey    period data_availability_date  promoter_shareholding_pct  fii_shareholding_pct  dii_shareholding_pct
+# 0       47253.0  20240331               20240502                    72.6097               14.4102                5.7683
 ```
+
+- `period` is the quarter the pattern is for; `data_availability_date` when it became available (always on or before `as_on_date`).
+- Percentages are 0–100. `dii_shareholding_pct` (domestic institutions) includes `mf_shareholding_pct`.
 
 ---
 
 #### `get_share_holding_aggregate_data_for_periods(as_on_date, ukeys, periods)`
 
-| Parameter      | Type               | Description                                    |
-| -------------- | ------------------ | ---------------------------------------------- |
-| `as_on_date` | `DateTime`       | Reference date                                 |
-| `ukeys`      | `List[int]`      | List of security keys                          |
-| `periods`    | `List[DateTime]` | Specific reporting periods as DateTime objects |
+The shareholding pattern for specific quarters (as known on `as_on_date`). Same columns as above.
 
 ```python
 df = cd.get_share_holding_aggregate_data_for_periods(
-    as_on_date=sdate,
-    ukeys=ukeys,
-    periods=[DateTime("20231231"), DateTime("20221231")],
+    as_on_date=sdate, ukeys=ukeys, periods=[DateTime("20240331"), DateTime("20231231")],
 )
-# returns pd.DataFrame -> [col.DATETIME, col.PERIOD, col.DATA_AVAILABILITY_DATE, col.MSYMBOL_UKEY, col.PROMOTER_SHAREHOLDING_PCT, col.RETAIL_SHAREHOLDING_PCT, col.FII_SHAREHOLDING_PCT, col.MF_SHAREHOLDING_PCT, col.OTHER_DOMESTIC_SHAREHOLDING_PCT, col.OTHERS_SHAREHOLDING_PCT, col.DII_SHAREHOLDING_PCT]
 ```
 
 ---
 
 ## SecurityInfo
 
-Look up securities, map identifiers, and retrieve metadata.
+The security master: look up securities, map between symbols, ISINs and ukeys, and find the derivatives of an underlying.
 
 ```python
-from mtech import SecurityInfo
-from mtech import Universe
-from mtech import DateTime
-from mtech import Region
+import pandas as pd
+from mtech import SecurityInfo, Universe, DateTime, Region
 from mtech import columns as col
+from mtech import constants as cns
 from mtech.enums import UniverseType
-from mtech.enums import FinancialType
 
-region = Region("IN")
-sdate  = DateTime("20240101")
-
-univ   = Universe(region).get_universe(univ_type=UniverseType.NIFTY500, date=sdate)
-ukeys  = univ[col.MSYMBOL_UKEY].tolist()
+sdate = DateTime("20240628")
+univ  = Universe(Region("IN")).get_universe(univ_type=UniverseType.NIFTY, date=sdate)
+ukeys = univ["msymbol_ukey"].tolist()
+reliance = 1162500
 
 si = SecurityInfo()
 ```
 
+Each security has an `msymbol` (master symbol: `<exchange symbol>-<exchange>`, e.g. `RELIANCE-NSE`, `RELIANCE25JUL24FUT-NFO`) and an `msymbol_ukey`. Derivatives point to their underlying through `underlying_msymbol_ukey`; for a stock or index it is its own ukey.
+
 ### Methods
 
-#### `get_sec_data(as_on_date, msymbols, ukeys, exchange_symbols)`
+#### `get_sec_data(as_on_date=None, msymbols=None, ukeys=None, exchange_symbols=None)`
 
-| Parameter            | Type          | Description              |
-| -------------------- | ------------- | ------------------------ |
-| `as_on_date`       | `DateTime`  | Reference date           |
-| `msymbols`         | `List[str]` | List of master symbols   |
-| `ukeys`            | `List[int]` | List of security keys    |
-| `exchange_symbols` | `List[str]` | List of exchange symbols |
+Security master records, looked up by any one of master symbols, ukeys or exchange symbols.
 
 ```python
-df = si.get_sec_data(
-    as_on_date=sdate,
-    ukeys=ukeys,
-)
-# returns pd.DataFrame -> [col.EXCHANGE_SYMBOL, col.EXCHANGE_NAME, col.FINANCIAL_TYPE_NAME, col.MSYMBOL, col.MSYMBOL_UKEY, col.UNDERLYING_EXCHANGE_SYMBOL, col.UNDERLYING_MSYMBOL_UKEY, col.UNDERLYING_MSYMBOL, col.DATETIME_FORMATTED, col.EFFECTIVE_DATE, col.EXPIRATION_DATE]
+df = si.get_sec_data(as_on_date=sdate, exchange_symbols=["RELIANCE"])
+# returns pd.DataFrame -> ["exchange_symbol", "exchange_name", "financial_type_name", "msymbol", "msymbol_ukey",
+#                          "underlying_exchange_symbol", "underlying_msymbol_ukey", "underlying_msymbol",
+#                          "datetime_formatted", "effective_date", "expiration_date"]
+#   exchange_symbol exchange_name financial_type_name       msymbol  msymbol_ukey  underlying_msymbol_ukey
+# 0        RELIANCE           NSE        Common Stock  RELIANCE-NSE       1162500                  1162500
 ```
+
+An exchange symbol can match more than one security (e.g. `NIFTY` the index and other instruments); filter on `financial_type_name` (`cns.COMMON_STOCK`, `cns.INDEX`, ...).
 
 ---
 
 #### `get_exchange_symbol_to_ukey_map(exchange_symbols)`
 
-| Parameter            | Type             | Description                                                               |
-| -------------------- | ---------------- | ------------------------------------------------------------------------- |
-| `exchange_symbols` | `pd.DataFrame` | DataFrame with columns `[col.EXCHANGE_SYMBOL, col.FINANCIAL_TYPE_NAME]` |
+Maps `(exchange symbol, instrument type)` pairs to ukeys.
+
+| Parameter            | Type             | Description                                                     |
+| -------------------- | ---------------- | --------------------------------------------------------------- |
+| `exchange_symbols` | `pd.DataFrame` | Columns `"exchange_symbol"` and `"financial_type_name"`       |
 
 ```python
-df = si.get_exchange_symbol_to_ukey_map(
-    exchange_symbols=df_exchange_symbols
-)
+pairs = pd.DataFrame({"exchange_symbol": ["RELIANCE", "INFY"], "financial_type_name": [cns.COMMON_STOCK] * 2})
+df = si.get_exchange_symbol_to_ukey_map(exchange_symbols=pairs)
+# returns pd.DataFrame -> ["exchange_symbol", "financial_type_name", "msymbol_ukey"]
+#   exchange_symbol financial_type_name  msymbol_ukey
+# 0        RELIANCE        Common Stock       1162500
+# 1            INFY        Common Stock        718603
+```
+
+Pairs with no match are left out.
+
+---
+
+#### `get_isin_to_exchange_symbol_map(isins, exchange_names=None)`
+
+```python
+df = si.get_isin_to_exchange_symbol_map(isins=["INE002A01018"], exchange_names=["NSE"])
+# returns pd.DataFrame -> ["datetime", "exchange_name", "exchange_symbol", "isin", "datetime_formatted"]
+#    datetime exchange_name exchange_symbol          isin
+# 0  20000101           NSE        RELIANCE  INE002A01018
 ```
 
 ---
 
-#### `get_isin_to_exchange_symbol_map(isins, exchange_names)`
-
-| Parameter          | Type          | Description                         |
-| ------------------ | ------------- | ----------------------------------- |
-| `isins`          | `List[str]` | List of ISIN strings                |
-| `exchange_names` | `List[str]` | Filter by exchange names (optional) |
-
-```python
-df = si.get_isin_to_exchange_symbol_map(
-    isins=["INE002A01018"],
-    exchange_names=["NSE"]
-)
-# Index(['datetime', 'exchange_name', 'exchange_symbol', 'isin', 'datetime_formatted'], dtype='object')
-```
-
----
-
-#### `get_ukey_to_isin_map(ukeys, exchange_names)`
-
-| Parameter          | Type          | Description                         |
-| ------------------ | ------------- | ----------------------------------- |
-| `ukeys`          | `List[int]` | List of security keys               |
-| `exchange_names` | `List[str]` | Filter by exchange names (optional) |
+#### `get_ukey_to_isin_map(ukeys, exchange_names=None)`
 
 ```python
 df = si.get_ukey_to_isin_map(ukeys=ukeys)
-# Index(['msymbol_ukey', 'exchange_name', 'isin'], dtype='object')
+# returns pd.DataFrame -> ["msymbol_ukey", "exchange_name", "isin"]
 ```
 
 ---
 
-#### `get_all_issues_for_underlying(as_on_date, underlying_msymbols, underlying_ukeys, underlying_exchange_symbols, financial_types)`
+#### `get_all_issues_for_underlying(as_on_date=None, underlying_msymbols=None, underlying_ukeys=None, underlying_exchange_symbols=None, financial_types=None)`
 
-| Parameter                       | Type                    | Description                                                                         |
-| ------------------------------- | ----------------------- | ----------------------------------------------------------------------------------- |
-| `as_on_date`                  | `DateTime`            | Reference date (optional)                                                           |
-| `underlying_msymbols`         | `List[str]`           | Underlying master symbols (optional)                                                |
-| `underlying_ukeys`            | `List[int]`           | Underlying security keys (optional)                                                 |
-| `underlying_exchange_symbols` | `List[str]`           | Underlying exchange symbols (optional)                                              |
-| `financial_types`             | `List[FinancialType]` | Filter by instrument type e.g. `[FinancialType.EQ, FinancialType.FUT]` (optional) |
+Every security with the given underlying(s): the stock or index itself, its futures and its options - every contract in the security master, whatever its expiry.
+
+| Parameter                       | Type                    | Description                                                               |
+| ------------------------------- | ----------------------- | ------------------------------------------------------------------------- |
+| `as_on_date`                  | `DateTime`            | Reference date (optional)                                                 |
+| `underlying_msymbols`         | `List[str]`           | Underlying master symbols, e.g. `["RELIANCE-NSE"]` (optional)           |
+| `underlying_ukeys`            | `List[int]`           | Underlying ukeys (optional)                                               |
+| `underlying_exchange_symbols` | `List[str]`           | Underlying exchange symbols, e.g. `["RELIANCE"]` (optional)             |
+| `financial_types`             | `List[str]`           | Only these instrument types: `cns.COMMON_STOCK`, `cns.INDEX`, `cns.FUTURE`, `cns.OPTION` (optional) |
 
 ```python
-df = si.get_all_issues_for_underlying(
-    as_on_date=sdate,
-    underlying_ukeys=ukeys,
-)
-# Index(['exchange_symbol', 'exchange_name', 'financial_type_name', 'msymbol',
-#        'msymbol_ukey', 'underlying_exchange_symbol', 'underlying_msymbol_ukey',
-#        'underlying_msymbol', 'datetime_formatted', 'effective_date',
-#        'expiration_date'], dtype='object')
+df = si.get_all_issues_for_underlying(as_on_date=sdate, underlying_ukeys=[reliance], financial_types=[cns.FUTURE])
+# returns pd.DataFrame -> same columns as get_sec_data
 ```
+
+Without `financial_types` the result can be large (over 13,000 rows for RELIANCE, mostly options).
 
 ---
 
-#### `map_ukey_to_underlying_ukeys(data, as_on_date, financial_types)`
+#### `map_ukey_to_underlying_ukeys(data, as_on_date, financial_types=None)`
 
-| Parameter           | Type                    | Description                          |
-| ------------------- | ----------------------- | ------------------------------------ |
-| `data`            | `pd.DataFrame`        | DataFrame containing ukeys to map    |
-| `as_on_date`      | `DateTime`            | Reference date                       |
-| `financial_types` | `List[FinancialType]` | Filter by instrument type (optional) |
+Expands each row of `data` to every security sharing its underlying - e.g. turns a list of stocks into the stocks plus all their futures and options. `data` must have a `"msymbol_ukey"` column; its other columns are kept, and `"msymbol_ukey"` is replaced by the related securities' ukeys.
 
 ```python
-df = si.map_ukey_to_underlying_ukeys(
-    data=univ,
-    as_on_date=sdate,
-    financial_types=[FinancialType.EQ]
-)
+df = si.map_ukey_to_underlying_ukeys(data=univ.head(5), as_on_date=sdate, financial_types=[cns.FUTURE])
+# returns pd.DataFrame -> data's other columns + ["msymbol_ukey"]   (one row per related security)
 ```
 
 ---
 
 #### `get_ipo_dates(ukeys)`
 
-| Parameter | Type          | Description           |
-| --------- | ------------- | --------------------- |
-| `ukeys` | `List[int]` | List of security keys |
-
 ```python
 df = si.get_ipo_dates(ukeys=ukeys)
-# Index(['msymbol_ukey', 'ipo_date'], dtype='object')
+# returns pd.DataFrame -> ["msymbol_ukey", "ipo_date"]
 ```
+
+`ipo_date` is the listing date. Older listings come in mixed formats (`"1994-09-12"`, `"20080526"`); parse with `DateTime(x)`.
 
 ---
 
 #### `get_company_metadata(ukeys)`
 
-| Parameter | Type          | Description           |
-| --------- | ------------- | --------------------- |
-| `ukeys` | `List[int]` | List of security keys |
+Company name and GICS classification.
 
 ```python
 df = si.get_company_metadata(ukeys=ukeys)
-# Index(['msymbol_ukey', 'company_name', 'gics_sector', 'gics_group',
-#        'gics_industry', 'gics_sub_industry'], dtype='object')
+# returns pd.DataFrame -> ["msymbol_ukey", "company_name", "gics_sector", "gics_group", "gics_industry", "gics_sub_industry"]
+#    msymbol_ukey                     company_name             gics_sector                        gics_group
+# 0         47253            Adani Enterprises Ltd             Industrials                     Capital Goods
+# 1         78194  Apollo Hospitals Enterprise Ltd             Health Care  Health Care Equipment & Services
 ```
 
 ---
 
-#### `closest_match_to_underlying_ukeys(date, names, derivatives)`
+#### `closest_match_to_underlying_ukeys(date, names, derivatives=False)`
 
-| Parameter       | Type          | Description                                         |
-| --------------- | ------------- | --------------------------------------------------- |
-| `date`        | `DateTime`  | Reference date                                      |
-| `names`       | `List[str]` | Company names to fuzzy-match                        |
-| `derivatives` | `bool`      | Include derivative instruments (default: `False`) |
+Fuzzy-matches company names to the ukey of the closest-named listed company - useful for mapping names from an external file.
 
 ```python
-df = si.closest_match_to_underlying_ukeys(
-    date=sdate,
-    names=["Reliance Industries", "Infosys"],
-    derivatives=False
-)
-# Index(['company_name', 'underlying_msymbol_ukey'], dtype='object')
+df = si.closest_match_to_underlying_ukeys(date=sdate, names=["Reliance Industries", "Infosys"])
+# returns pd.DataFrame -> ["company_name", "underlying_msymbol_ukey"]
+#           company_name  underlying_msymbol_ukey
+# 0  Reliance Industries                1162500.0
+# 1              Infosys                 718603.0
 ```
+
+`derivatives=True` matches only underlyings with futures trading on `date`. A name with no close enough match (similarity below 80) gets a NaN ukey; check the matches, since the closest name is not always the right company.
 
 ---
 
 #### `get_active_futures_contracts_for_underlying(as_on_date, underlying_ukeys)`
 
-| Parameter            | Type          | Description                      |
-| -------------------- | ------------- | -------------------------------- |
-| `as_on_date`       | `DateTime`  | Reference date                   |
-| `underlying_ukeys` | `List[int]` | List of underlying security keys |
+The futures contracts of each underlying that are trading on `as_on_date`, with their lot size.
 
 ```python
-df = si.get_active_futures_contracts_for_underlying(
-    as_on_date=sdate,
-    underlying_ukeys=ukeys
-)
-# Index(['datetime', 'exchange_symbol', 'exchange_name', 'msymbol',
-#        'msymbol_ukey', 'underlying_exchange_symbol', 'underlying_msymbol',
-#        'underlying_msymbol_ukey', 'effective_date', 'expiration_date',
-#        'lot_size', 'datetime_formatted'], dtype='object')
+df = si.get_active_futures_contracts_for_underlying(as_on_date=sdate, underlying_ukeys=[reliance])
+# returns pd.DataFrame -> ["datetime", "exchange_symbol", "exchange_name", "msymbol", "msymbol_ukey", "underlying_exchange_symbol",
+#                          "underlying_msymbol", "underlying_msymbol_ukey", "effective_date", "expiration_date", "lot_size", "datetime_formatted"]
+#       exchange_symbol  msymbol_ukey effective_date expiration_date  lot_size
+# 0  RELIANCE25JUL24FUT     1164396.0       20240426        20240725     250.0
 ```
 
 ---
 
 #### `get_margin_pct(as_on_date, ukeys)`
 
-| Parameter      | Type          | Description           |
-| -------------- | ------------- | --------------------- |
-| `as_on_date` | `DateTime`  | Reference date        |
-| `ukeys`      | `List[int]` | List of security keys |
+The cash a position ties up, as a fraction of its value: `1.0` for stocks and everything else held in full; for a futures contract, its exchange margin (SPAN + exposure). Use it to size the cash a portfolio of futures needs. For margins of option or mixed F&O portfolios, see [OptionsMargin](#optionsmargin).
 
 ```python
-df = si.get_margin_pct(
-    as_on_date=sdate,
-    ukeys=ukeys
-)
-# Index(['msymbol_ukey', 'financial_type_name', 'margin_pct'], dtype='object')
+df = si.get_margin_pct(as_on_date=sdate, ukeys=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "financial_type_name", "margin_pct"]
 ```
 
 ---
-
 ## Returns
 
-Compute forward, daily, cumulative, category-level returns.
+Daily, cumulative, forward and category returns - total returns, or residual returns (the part a risk model's factors do not explain).
 
 ```python
-from mtech import Returns
-from mtech import DateTime
-from mtech import Region
-from mtech import Universe
+from mtech import Returns, Universe, DateUtils, DateTime, Region
 from mtech import columns as col
-from mtech import constants as cns
-from mtech.enums import UniverseType
-from mtech.enums import ReturnType
-from mtech.enums import ForwardReturnHorizon
-from mtech.enums import PortfolioWeights
+from mtech.enums import UniverseType, ReturnType, ForwardReturnHorizon, PortfolioWeights
 
-returns = Returns(Region("IN"))
-sdate = DateTime("20240101")
-edate = DateTime("20240630")
+region = Region("IN")
+sdate  = DateTime("20240628")
+edate  = DateTime("20240731")
+ukeys  = Universe(region).get_ukeys(univ_type=UniverseType.NIFTY, date=sdate)
 
-univ = Universe(Region("IN")).get_universe(
-    univ_type=UniverseType.NIFTY500,
-    date=sdate,
-)
-ukeys = univ[col.MSYMBOL_UKEY].tolist()
+rt = Returns(region)
 ```
 
 ### Constructor
 
 ```python
-Returns(region: str, base_url: str = None)
+Returns(region: Region = Region("IN"))
 ```
 
-| Parameter    | Type       | Description                                                 |
-| ------------ | ---------- | ----------------------------------------------------------- |
-| `region`   | `Region` | Region code used for business-date calendars, e.g. `"IN"` |
-| `base_url` | `str`    | Optional API base URL override                              |
+### Total and residual returns
 
-### Accepted Calculation Values
-
-`ReturnType` supports `"TOTAL"` and `"RESIDUAL"`. A `risk_model` must be supplied for residual returns.
-
-`horizon` supports ForwardReturnHorizon from enums:
-
-```textA
-ForwardReturnHorizon.FWD_1D,
-ForwardReturnHorizon.FWD_1D_2D,
-ForwardReturnHorizon.FWD_2D_3D,
-ForwardReturnHorizon.FWD_3D_5D,
-ForwardReturnHorizon.FWD_5D_21D,
-ForwardReturnHorizon.FWD_21D_63D,
-ForwardReturnHorizon.FWD_63D_126D,
-ForwardReturnHorizon.FWD_126D_252D,
-ForwardReturnHorizon.FWD_1D_21D,
-ForwardReturnHorizon.FWD_1D_63D,
-ForwardReturnHorizon.FWD_1D_126D,
-ForwardReturnHorizon.FWD_1D_252D,
-```
+`ReturnType.TOTAL` is the security's return (price change plus corporate-action adjustments). `ReturnType.RESIDUAL` is the return left after removing what the risk model's factors (market, styles, industries) explain - its stock-specific part; it needs `risk_model` (currently `"INEC1"`). All returns are fractions (`0.01` = 1%).
 
 ### Methods
 
-#### `forward_total_returns(date_times, horizon, ukeys=None)`
+#### `daily_returns(date_times, return_type=ReturnType.TOTAL, ukeys=None, filter_for_fin_types=None, risk_model=None)`
 
-Compounds daily total returns over the requested forward business-day horizon.
-
-| Parameter      | Type                     | Description                                                                       |
-| -------------- | ------------------------ | --------------------------------------------------------------------------------- |
-| `date_times` | `List[DateTime]`       | Dates queried for forward return.                                                 |
-| `horizon`    | `ForwardReturnHorizon` | One of the supported forward-horizon values above                                 |
-| `ukeys`      | `List[int]`            | Optional security filter; `None` or an empty list means no explicit ukey filter |
+| Parameter                | Type               | Description                                                         |
+| ------------------------ | ------------------ | ------------------------------------------------------------------- |
+| `date_times`           | `List[DateTime]` | Dates to query                                                      |
+| `return_type`          | `ReturnType`     | `ReturnType.TOTAL` (default) or `ReturnType.RESIDUAL`           |
+| `ukeys`                | `List[int]`      | Security keys (optional; all securities if omitted)                 |
+| `filter_for_fin_types` | `List[str]`      | Only these instrument types, e.g. `[cns.COMMON_STOCK]` (optional) |
+| `risk_model`           | `str`            | Required for `ReturnType.RESIDUAL`, e.g. `"INEC1"`              |
 
 ```python
-df = returns.forward_total_returns(
-    date_times=[sdate],
-    horizon=ForwardReturnHorizon.FWD_5D_21D,
-    ukeys=ukeys,
-)
-# returns pd.DataFrame -> [col.DATETIME, col.HORIZON_START_DATE, col.HORIZON_END_DATE, col.MSYMBOL_UKEY, col.RETURN]
-
+total = rt.daily_returns(date_times=[sdate], return_type=ReturnType.TOTAL, ukeys=ukeys)
+resid = rt.daily_returns(date_times=[sdate], return_type=ReturnType.RESIDUAL, ukeys=ukeys, risk_model="INEC1")
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "return"]   ("return" is the residual return for RESIDUAL)
 ```
 
 ---
 
-#### `forward_residual_returns(date_times, horizon, risk_model, ukeys=None)`
+#### `cumulative_returns(start_date, end_date, return_type=ReturnType.TOTAL, ukeys=None, filter_for_fin_types=None, risk_model="INEC1")`
 
-Compounds security-level residual returns from the risk model over the requested business days and horizon.
-
-| Parameter      | Type                     | Description                                       |
-| -------------- | ------------------------ | ------------------------------------------------- |
-| `date_times` | `List[DateTime]`       | Dates queried for forward return.                 |
-| `horizon`    | `ForwardReturnHorizon` | One of the supported forward-horizon values above |
-| `risk_model` | `str`                  | Risk model , e.g. `"INEC1"`                     |
-| `ukeys`      | `List[int]`            | Optional security filter                          |
+Compounds each security's daily returns over the business days of the range: `prod(1 + return) - 1`. Days without a return are skipped.
 
 ```python
-df = returns.forward_residual_returns(
-    date_times=[sdate],
-    horizon=ForwardReturnHorizon.FWD_5D_21D,
-    risk_model="INEC1",
-    ukeys=ukeys,
-)
-# returns pd.DataFrame -> [col.DATETIME, col.HORIZON_START_DATE, col.HORIZON_END_DATE, col.MSYMBOL_UKEY, col.RESIDUAL_RETURN]
-
+df = rt.cumulative_returns(start_date=sdate, end_date=edate, return_type=ReturnType.TOTAL, ukeys=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "return"]
+#    msymbol_ukey    return
+# 0       47253.0 -0.001811
+# 1       78194.0  0.068276
 ```
 
 ---
 
-#### `daily_returns(date_times, return_type, ukeys=None, filter_for_fin_types=None, risk_model=None)`
+#### `forward_total_returns(date_times, horizon, ukeys=None)` / `forward_residual_returns(date_times, horizon, risk_model="INEC1", ukeys=None)`
 
-Returns daily total or residual returns.
+The return each security goes on to earn over a future window, measured from each date - the usual target when testing a signal. The window is set by `horizon` in business days after the date: `FWD_5D_21D` compounds the returns from 5 to 21 business days later, skipping the first few days so that a signal computed at the close can be traded on.
 
-| Parameter                | Type               | Description                                                 |
-| ------------------------ | ------------------ | ----------------------------------------------------------- |
-| `date_times`           | `List[DateTime]` | Dates to query                                              |
-| `return_type`          | `ReturnType`     | `ReturnType.TOTAL or ReturnType.RESIDUAL`                 |
-| `ukeys`                | `List[int]`      | Optional security filter                                    |
-| `filter_for_fin_types` | `List[str]`      | Optional financial-type filter, e.g. `[cns.COMMON_STOCK]` |
-| `risk_model`           | `str`            | Required when `return_type=ReturnType.RESIDUAL`           |
+| `ForwardReturnHorizon` | Window (business days after the date) |
+| ------------------------ | --------------------------------------- |
+| `FWD_1D`               | next day                                |
+| `FWD_1D_2D`, `FWD_2D_3D`, `FWD_3D_5D` | days 1–2, 2–3, 3–5             |
+| `FWD_5D_21D`, `FWD_21D_63D`, `FWD_63D_126D`, `FWD_126D_252D` | days 5–21, 21–63, 63–126, 126–252 |
+| `FWD_1D_21D`, `FWD_1D_63D`, `FWD_1D_126D`, `FWD_1D_252D` | the next month, quarter, half year, year |
 
 ```python
-df = returns.daily_returns(
-    date_times=[sdate],
-    return_type= ReturnType.TOTAL,
-    ukeys=ukeys,
-    filter_for_fin_types = None,
-    risk_model="INEC1",
-)
-# returns pd.DataFrame -> [col.DATETIME, col.MSYMBOL_UKEY, col.RETURN]
+df = rt.forward_total_returns(date_times=[DateTime("20240531")], horizon=ForwardReturnHorizon.FWD_5D_21D, ukeys=ukeys)
+# returns pd.DataFrame -> ["datetime", "horizon_start_date", "horizon_end_date", "msymbol_ukey", "return"]
+#    datetime horizon_start_date horizon_end_date  msymbol_ukey    return
+# 0  20240531           20240607         20240701       47253.0 -0.000581
+
+df = rt.forward_residual_returns(date_times=[DateTime("20240531")], horizon=ForwardReturnHorizon.FWD_5D_21D, risk_model="INEC1", ukeys=ukeys)
+# returns pd.DataFrame -> ["datetime", "horizon_start_date", "horizon_end_date", "msymbol_ukey", "residual_return"]
 ```
+
+A date whose window runs past the latest available data has no row.
 
 ---
 
-#### `cumulative_returns(start_date, end_date, return_type, ukeys=None, filter_for_fin_types=None, risk_model=None)`
+#### `category_cumulative_returns(start_date, end_date, return_type, category_col, weight_type=PortfolioWeights.EQUAL, ukeys=None, filter_for_fin_types=None, risk_model="INEC1")`
 
-Compounds the available daily returns for each security across the business-date range using `prod(1 + return) - 1`.
+The cumulative return of each category (e.g. each GICS sector) as a portfolio of its securities, mapped back to every security in it - e.g. to compare a stock's return with its sector's. Each day the category's return is the weighted mean of its securities' returns, then the days are compounded.
 
-| Parameter                | Type           | Description                                 |
-| ------------------------ | -------------- | ------------------------------------------- |
-| `start_date`           | `DateTime`   | Start of the date range                     |
-| `end_date`             | `DateTime`   | End of the date range                       |
-| `return_type`          | `ReturnType` | ``ReturnType.TOTAL or ReturnType.RESIDUAL`` |
-| `ukeys`                | `List[int]`  | Optional security filter                    |
-| `filter_for_fin_types` | `List[str]`  | Optional financial-type filter              |
-| `risk_model`           | `str`        | Required when `return_type="residual"`    |
+| Parameter        | Type                 | Description                                                                         |
+| ---------------- | -------------------- | ----------------------------------------------------------------------------------- |
+| `category_col` | `str`              | A column of `SecurityInfo.get_company_metadata`, e.g. `col.GICS_SECTOR`, `col.GICS_INDUSTRY` |
+| `weight_type`  | `PortfolioWeights` | `PortfolioWeights.EQUAL` (default) or `PortfolioWeights.MARKET_CAP`             |
 
 ```python
-df = returns.cumulative_returns(
-    start_date=sdate,
-    end_date=edate,
-    return_type=ReturnType.TOTAL,
-    ukeys=ukeys,
+df = rt.category_cumulative_returns(
+    start_date=sdate, end_date=edate, return_type=ReturnType.TOTAL,
+    category_col=col.GICS_SECTOR, weight_type=PortfolioWeights.MARKET_CAP, ukeys=ukeys,
 )
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.RETURN]
+# returns pd.DataFrame -> ["msymbol_ukey", "gics_sector", "return"]   (the same "return" for every stock of a sector)
 ```
+
+The categories are formed from the `ukeys` given: with NIFTY 50 ukeys, "Financials" is the NIFTY 50 financials only. Securities without a category are grouped as `"Unknown"`.
 
 ---
 
-#### `category_cumulative_returns(start_date, end_date, return_type, category_col, weight_type, ukeys=None, filter_for_fin_types=None, risk_model=None)`
+#### `returns_rsquared(date_times, return_type=ReturnType.TOTAL, ukeys=None, filter_for_fin_types=None, risk_model=None)`
 
-Calculates daily weighted returns within a company-metadata category, compounds them over the date range, and maps each category result back to its securities.
-
-| Parameter                | Type                 | Description                                                         |
-| ------------------------ | -------------------- | ------------------------------------------------------------------- |
-| `start_date`           | `DateTime`         | Start of the date range                                             |
-| `end_date`             | `DateTime`         | End of the date range                                               |
-| `return_type`          | `ReturnType`       | `ReturnType.TOTAL` or `ReturnType.RESIDUAL`                     |
-| `category_col`         | `str`              | Company-metadata column used for grouping, e.g. `col.GICS_SECTOR` |
-| `weight_type`          | `PortfolioWeights` | `PortfolioWeights.EQUAL` or `PortfolioWeights.MARKET_CAP`       |
-| `ukeys`                | `List[int]`        | Optional security filter                                            |
-| `filter_for_fin_types` | `List[str]`        | Optional financial-type filter                                      |
-| `risk_model`           | `str`              | Required when `return_type="residual"`                            |
+How steadily each security's price trended over the dates: the R² of a straight-line fit of its cumulative log return against time. Near `1` = a smooth, steady move (up or down); near `0` = a noisy path. Securities with fewer than 5 returns get `0`.
 
 ```python
-df = returns.category_cumulative_returns(
-    start_date=sdate,
-    end_date=edate,
-    return_type=ReturnType.TOTAL,
-    category_col=col.GICS_SECTOR,
-    weight_type=PortfolioWeights.MARKET_CAP,
-    ukeys=ukeys,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.GICS_SECTOR, col.RETURN]
-```
-
----
-
-#### `returns_rsquared(date_times, return_type, ukeys=None, filter_for_fin_types=None, risk_model=None)`
-
-| Parameter                | Type               | Description                                     |
-| ------------------------ | ------------------ | ----------------------------------------------- |
-| `date_times`           | `List[DateTime]` | Dates used to construct the return path         |
-| `return_type`          | `ReturnType`     | `ReturnType.TOTAL` or `ReturnType.RESIDUAL` |
-| `ukeys`                | `List[int]`      | Optional security filter                        |
-| `filter_for_fin_types` | `List[str]`      | Optional financial-type filter                  |
-| `risk_model`           | `str`            | Required when `return_type="residual"`        |
-
-```python
-df = returns.returns_rsquared(
-    date_times=[sdate],
-    return_type=ReturnType.TOTAL,
-    ukeys=ukeys,
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.RSQUARED]
+dates = DateUtils().get_busdate_range(DateTime("20240601"), sdate, region)
+df = rt.returns_rsquared(date_times=dates, return_type=ReturnType.TOTAL, ukeys=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "rsquared"]
 ```
 
 ---
 
 ## RiskDecomposition
 
-Access risk-model data and calculate portfolio exposures, volatility, variance contributions, model P&L, event sensitivity, and equal-risk weights.
+Data from the INEC1 equity risk model and the risk of portfolios: factor exposures, volatility, variance attribution and P&L attribution.
+
+INEC1 explains each stock's return as `market + style factors + industry factors + specific (idiosyncratic) return`. It has 40 factors: `MARKET`, style factors (`BETA`, `SIZE`, `VALUE`, `LTMOM`, `STREV`, `LOWVOL`, `LIQUIDITY`, `PROFIT`, `GROWTH`, `LEVERAGE`, `EARNYIELD`, `DIVYIELD`, `EARNVAR`) and industry factors (`BANKS`, `SOFTWARE`, `PHARMA`, ...) - `get_factor_map()` lists them. Volatilities are annualized fractions (`0.15` = 15% a year).
 
 ```python
-from mtech import RiskDecomposition
-from mtech import DateTime
+from mtech import RiskDecomposition, Universe, DateTime, Region
 from mtech import columns as col
+from mtech.enums import UniverseType
 
-risk = RiskDecomposition(model_name="INEC1")
-date = DateTime("20240131")
-univ = Universe(Region("IN")).get_universe(
-    univ_type=UniverseType.NIFTY500,
-    date=sdate,
-)
-ukeys = univ[col.MSYMBOL_UKEY].tolist()
+rd    = RiskDecomposition(model_name="INEC1")
+sdate = DateTime("20240628")
+ukeys = Universe(Region("IN")).get_ukeys(univ_type=UniverseType.NIFTY, date=sdate)
 ```
-
-The current implementation supports the `"INEC1"` model.
 
 ### Constructor
 
 ```python
-RiskDecomposition(model_name: str, base_url: str = None)
+RiskDecomposition(model_name: str = "INEC1")
 ```
 
-| Parameter      | Type    | Description                            |
-| -------------- | ------- | -------------------------------------- |
-| `model_name` | `str` | Risk-model name, currently `"INEC1"` |
-| `base_url`   | `str` | Optional API base URL override         |
+### Model data
 
-Common date parameters use the following public types:
+All take `date_times: List[DateTime]` (except `get_factor_map`) and return a `pd.DataFrame` covering every security in the model.
 
-| Parameter       | Type               | Description                                                                         |
-| --------------- | ------------------ | ----------------------------------------------------------------------------------- |
-| `date_times`  | `List[DateTime]` | One or more business dates                                                          |
-| `date`        | `DateTime`       | single business date                                                                |
-| `wide_format` | `bool`           | Return matrix-like factor columns instead of long-form records (default: `False`) |
+| Method                                           | Description                                                                 | Columns                                                                                     |
+| ------------------------------------------------ | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `get_universe(date_times)`                     | Securities in the model and whether each is in the estimation universe      | `datetime, msymbol_ukey, in_estu`                                                         |
+| `get_factor_map()`                             | Each factor and its type: `Market`, `Style` or `Industry`               | `factor_type, factor_name`                                                                |
+| `get_factor_loadings(date_times, wide_format=False)` | Each security's exposure to each factor                              | `datetime, factor_name, in_estu, msymbol_ukey, factor_loading`                            |
+| `get_factor_returns(date_times)`               | Each factor's daily return, and the day's cross-sectional fit              | `datetime, factor_name, factor_return, tstat, rsquared, adj_rsquared`                     |
+| `get_residual_returns(date_times)`             | Each security's return split into the factor part and the residual          | `datetime, msymbol_ukey, return, factor_return, residual_return`                          |
+| `get_factor_vol(date_times)`                   | Annualized factor volatility                                                | `datetime, factor_name, factor_vol`                                                       |
+| `get_factor_covariance(date_times, wide_format=False)` | Annualized factor covariance matrix                                  | `datetime, factor_name_1, factor_name_2, factor_covariance`                               |
+| `get_srisk(date_times)`                        | Specific (idiosyncratic) risk - annualized volatility of the residual return | `datetime, msymbol_ukey, srisk`                                                          |
+| `get_trisk(date_times)`                        | Total risk - annualized volatility predicted by the model                  | `datetime, msymbol_ukey, trisk`                                                           |
+| `get_beta(date_times)`                         | Predicted beta to the market                                               | `datetime, msymbol_ukey, beta`                                                            |
 
-### Model Data Methods
+`wide_format=True` pivots to one column per factor:
 
-All methods in this table return a `pd.DataFrame`.
-
-| Method                                                 | Description                                                                            | Output                                                                                            |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `get_universe(date_times)`                           | Get model securities and estimation-universe membership                                | `[col.DATETIME, col.MSYMBOL_UKEY, col.IN_ESTU]`                                                 |
-| `get_factor_map()`                                   | Map each factor to its Market, Style, or Industry factor type                          | `[col.FACTOR_TYPE, col.FACTOR_NAME]`                                                            |
-| `get_factor_loadings(date_times, wide_format=False)` | Get security factor loadings; pivot to one column per factor when `wide_format=True` | Long form: `[col.DATETIME, col.FACTOR_NAME, col.IN_ESTU, col.MSYMBOL_UKEY, col.FACTOR_LOADING]` |
-| `get_factor_returns(date_times)`                     | Get daily factor returns and model-fit statistics                                      | `[col.DATETIME, col.FACTOR_NAME, col.FACTOR_RETURN, col.TSTAT, col.RSQUARED, col.ADJ_RSQUARED]` |
-| `get_residual_returns(date_times)`                   | Get the security-level return unexplained by the model                                 | `[col.DATETIME, col.MSYMBOL_UKEY, col.RETURN, col.FACTOR_RETURN, col.RESIDUAL_RETURN]`          |
-| `get_factor_vol(date_times)`                         | Get annualized factor volatility                                                       | `[col.DATETIME, col.FACTOR_NAME, col.FACTOR_VOL]`                                               |
-| `get_factor_covariance(date_times)`                  | Get factor covariance in long or matrix-like wide form                                 | Long form: `[col.DATETIME, col.FACTOR_NAME_1, col.FACTOR_NAME_2, col.FACTOR_COVARIANCE]`        |
-| `get_srisk(date_times)`                              | Get security-specific risk used as idiosyncratic volatility                            | `[col.DATETIME, col.MSYMBOL_UKEY, col.SRISK]`                                                   |
-| `get_trisk(date_times)`                              | Get security-level total risk                                                          | `[col.DATETIME, col.MSYMBOL_UKEY, col.TRISK]`                                                   |
-| `get_beta(date_times)`                               | Get security-level model beta                                                          | `[col.DATETIME, col.MSYMBOL_UKEY, col.BETA]`                                                    |
-
-`wide_format=True` produces:
-
-- factor loadings: `[col.DATETIME, col.MSYMBOL_UKEY, col.IN_ESTU, <one column per factor>]`
-- factor covariance: `[col.DATETIME, col.FACTOR_NAME_1, <one column per factor>]`
+- factor loadings: `datetime, msymbol_ukey, in_estu, AERODEF, AUTOCOMP, ..., VALUE` (one row per security)
+- factor covariance: `datetime, factor_name_1, AERODEF, ..., VALUE` (a 40 × 40 matrix per date)
 
 ```python
-factor_map = risk.get_factor_map()
-loadings = risk.get_factor_loadings(
-    date_times=[date],
-    wide_format=False,
-)
-covariance = risk.get_factor_covariance(
-    date_times=[date],
-    wide_format=True,
-)
+loadings = rd.get_factor_loadings(date_times=[sdate], wide_format=True)
+#    datetime  msymbol_ukey  in_estu   AERODEF  AUTOCOMP  ...      SIZE  ...     VALUE
+# 0  20240628          75.0    False  0.000000  0.000000  ... -0.643032  ...  0.024366
+
+srisk = rd.get_srisk(date_times=[sdate])
+srisk = srisk[srisk["msymbol_ukey"].isin(ukeys)]
 ```
 
-### Portfolio Input
+### Portfolio input
 
-Portfolio methods accept a DataFrame which has relevant columns. Each weight record requires `col.MSYMBOL_UKEY` and `col.WEIGHT`. Calls can be more optimized by using groupby_cols which allow unique portfolios to be analyzed at once. eg:- groupby_cols=[col.DATETIME,col.PORTFOLIO_TYPE]
+The portfolio methods take `weights`: a DataFrame with `"msymbol_ukey"` and `"weight"` (a list of records - dicts with the same keys - works too).
 
-| Parameter        | Type             | Description                                                                    |
-| ---------------- | ---------------- | ------------------------------------------------------------------------------ |
-| `date`         | `DateTime`     | Portfolio analysis date                                                        |
-| `weights`      | `pd.DataFrame` | Security weight records                                                        |
-| `groupby_cols` | `List[str]`    | Optional record fields used to calculate separate portfolios (default: `[]`) |
-| `aggregate`    | `bool`         | Aggregate factor exposures to portfolio/group level (default: `True`)        |
-
-### Portfolio Exposure and Volatility Methods
-
-The output of each grouped calculation begins with the requested `groupby_cols`.
-
-| Method                                                                             | Calculation                                                  | Output after `groupby_cols`                                                                      |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `get_portfolio_beta(date, weights, groupby_cols=[])`                             | Sum of `weight * beta`                                     | `[col.BETA]`                                                                                     |
-| `get_portfolio_stock_level_beta(date, weights, groupby_cols=[])`                 | Per-security                                                 | `[col.MSYMBOL_UKEY, col.BETA_EXP]`                                                               |
-| `get_portfolio_factor_exposures(date, weights, groupby_cols=[], aggregate=True)` | Weighted factor loadings,                                    | `[col.FACTOR_NAME, col.FACTOR_EXPOSURE]` when aggregated                                         |
-| `get_portfolio_factor_vol(date, weights, groupby_cols=[])`                       | Factor volatility,                                           | `[col.FACTOR_VOL]`                                                                               |
-| `get_portfolio_factor_group_vol(date, weights, groupby_cols=[])`                 | Separate Market, Style, and Industry factor-block volatility | `[col.MARKET_VOL, col.STYLE_VOL, col.INDUSTRY_VOL]`                                              |
-| `get_portfolio_idio_vol(date, weights, groupby_cols=[])`                         | Idiosyncratic volatility,                                    | `[col.IDIO_VOL]`                                                                                 |
-| `get_portfolio_total_vol(date, weights, groupby_cols=[])`                        | Factor, factor-group, idiosyncratic, and total volatility    | `[col.FACTOR_VOL, col.MARKET_VOL, col.STYLE_VOL, col.INDUSTRY_VOL, col.IDIO_VOL, col.TOTAL_VOL]` |
+To analyse several portfolios in one call, add a column that names the portfolio (e.g. `"portfolio_type"`) and pass it in `groupby_cols`; each group is computed separately and the output starts with the `groupby_cols` columns. Without `groupby_cols`, all records form one portfolio.
 
 ```python
-portfolio_risk = risk.get_portfolio_total_vol(
-    date=date,
-    weights=weights,
-    groupby_cols=[col.PORTFOLIO_TYPE],
-)
-# returns pd.DataFrame -> [col.PORTFOLIO_TYPE, col.FACTOR_VOL, col.MARKET_VOL,
-#                          col.STYLE_VOL, col.INDUSTRY_VOL,
-#                          col.IDIO_VOL, col.TOTAL_VOL]
+import pandas as pd
+
+equal = pd.DataFrame({"msymbol_ukey": ukeys, "weight": 1 / len(ukeys)})
+top10 = pd.DataFrame({"msymbol_ukey": ukeys[:10], "weight": 0.1})
+
+weights = pd.concat([equal.assign(portfolio_type="equal"),
+                     top10.assign(portfolio_type="top10")])
+groupby_cols = ["portfolio_type"]
 ```
 
-### Variance Attribution and P&L Methods
+Weights are fractions of the portfolio (summing to 1 for a fully invested long-only portfolio; negative for shorts).
 
-| Method                                                                                         | Description                                                                       | Output after `groupby_cols`                                                                             |
-| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `get_portfolio_marginal_idio_var_contribution(date, weights, groupby_cols=[])`               | Per-security idiosyncratic variance and its share of group idiosyncratic variance | `[col.MSYMBOL_UKEY, col.WEIGHT, col.MARGINAL_IDIO_VAR, col.MARGINAL_IDIO_VAR_CONTRIB]`                  |
-| `get_portfolio_marginal_factor_var_contribution(date, weights, groupby_cols=[])`             | Per-factor marginal variance and its share of total factor variance               | `[col.FACTOR_NAME, col.MARGINAL_FACTOR_VAR, col.MARGINAL_FACTOR_VAR_CONTRIB]`                           |
-| `get_portfolio_marginal_stock_level_factor_var_contribution(date, weights, groupby_cols=[])` | Per-security, per-factor marginal factor variance                                 | `[col.MSYMBOL_UKEY, col.FACTOR_NAME, col.MARGINAL_FACTOR_VAR]`                                          |
-| `get_portfolio_marginal_total_var_contribution(date, weights, groupby_cols=[])`              | Per-security factor-group, idiosyncratic, and total variance attribution          | See the expanded schema below                                                                             |
-| `get_portfolio_stock_level_risk_model_pnl(date, weights, groupby_cols=[])`                   | Same-date weighted residual and factor P&L, with factor P&L split by type         | `[col.MSYMBOL_UKEY, col.RESIDUAL_PNL, col.FACTOR_PNL, col.MARKET_PNL, col.STYLE_PNL, col.INDUSTRY_PNL]` |
+### Exposure and volatility
 
-`get_portfolio_marginal_total_var_contribution` returns:
+All take `(date, weights, groupby_cols=[])`.
+
+| Method                                                                 | Description                                                                | Columns after `groupby_cols`                                                              |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `get_portfolio_beta`                                                 | Portfolio beta: `sum(weight × beta)`                                     | `beta`                                                                                    |
+| `get_portfolio_stock_level_beta`                                     | Each holding's contribution to beta (`weight × beta`)                    | `msymbol_ukey, beta_exp`                                                                  |
+| `get_portfolio_factor_exposures` (`aggregate=True`)                  | Portfolio exposure to each factor: `sum(weight × loading)`               | `factor_name, factor_exposure`                                                            |
+| `get_portfolio_factor_exposures` (`aggregate=False`)                 | The same per holding                                                       | `msymbol_ukey, factor_name, factor_loading, weight, factor_exposure`                      |
+| `get_portfolio_factor_vol`                                           | Volatility from all factors together                                       | `factor_vol`                                                                              |
+| `get_portfolio_factor_group_vol`                                     | Volatility from the market, style and industry factors separately         | `market_vol, style_vol, industry_vol`                                                     |
+| `get_portfolio_idio_vol`                                             | Volatility from the holdings' specific risk                                | `idio_vol`                                                                                |
+| `get_portfolio_total_vol`                                            | All of the above and total volatility                                      | `factor_vol, market_vol, style_vol, industry_vol, idio_vol, total_vol`                    |
+
+`total_vol² = factor_vol² + idio_vol²`. The group volatilities do not add up to `factor_vol`, because the factor groups are correlated.
+
+```python
+rd.get_portfolio_total_vol(date=sdate, weights=weights, groupby_cols=groupby_cols)
+#   portfolio_type  factor_vol  market_vol  style_vol  industry_vol  idio_vol  total_vol
+# 0          equal    0.150257     0.16097   0.042208      0.018780  0.025376   0.152384
+# 1          top10    0.152080     0.16097   0.056563      0.039427  0.058700   0.163015
+
+rd.get_portfolio_beta(date=sdate, weights=weights, groupby_cols=groupby_cols)
+#   portfolio_type   beta
+# 0          equal  0.869
+# 1          top10  0.792
+```
+
+### Variance attribution
+
+Where the portfolio's risk comes from. Each holding's (or factor's) marginal variance is its contribution to the portfolio variance; each `_contrib` column is that contribution as a share of the matching variance (e.g. `marginal_idio_var_contrib` of the portfolio's idiosyncratic variance), so it sums to 1 over a portfolio. All take `(date, weights, groupby_cols=[])`.
+
+| Method                                                         | Breaks down                                        | Columns after `groupby_cols`                                                        |
+| -------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `get_portfolio_marginal_idio_var_contribution`               | Specific variance, by holding                      | `msymbol_ukey, weight, marginal_idio_var, marginal_idio_var_contrib`              |
+| `get_portfolio_marginal_factor_var_contribution`             | Factor variance, by factor                         | `factor_name, marginal_factor_var, marginal_factor_var_contrib`                   |
+| `get_portfolio_marginal_stock_level_factor_var_contribution` | Factor variance, by holding and factor             | `msymbol_ukey, factor_name, marginal_factor_var`                                  |
+| `get_portfolio_marginal_total_var_contribution`              | Total variance by holding, split into factor groups and specific | see below                                                          |
+
+`get_portfolio_marginal_total_var_contribution` returns, after `groupby_cols`:
 
 ```text
-groupby_cols
-+ [col.MSYMBOL_UKEY,
-   col.MARGINAL_FACTOR_VAR,   col.MARGINAL_FACTOR_VAR_CONTRIB,
-   col.MARGINAL_MARKET_VAR,   col.MARGINAL_MARKET_VAR_CONTRIB,
-   col.MARGINAL_STYLE_VAR,    col.MARGINAL_STYLE_VAR_CONTRIB,
-   col.MARGINAL_INDUSTRY_VAR, col.MARGINAL_INDUSTRY_VAR_CONTRIB,
-   col.MARGINAL_IDIO_VAR,     col.MARGINAL_IDIO_VAR_CONTRIB,
-   col.MARGINAL_TOTAL_VAR,    col.MARGINAL_TOTAL_VAR_CONTRIB]
+msymbol_ukey,
+marginal_factor_var,   marginal_factor_var_contrib,
+marginal_market_var,   marginal_market_var_contrib,
+marginal_style_var,    marginal_style_var_contrib,
+marginal_industry_var, marginal_industry_var_contrib,
+marginal_idio_var,     marginal_idio_var_contrib,
+marginal_total_var,    marginal_total_var_contrib
 ```
 
 ```python
-contributions = risk.get_portfolio_marginal_total_var_contribution(
-    date=date,
-    weights=weights,
-    groupby_cols=groupby_cols,
-)
+contrib = rd.get_portfolio_marginal_total_var_contribution(date=sdate, weights=weights, groupby_cols=groupby_cols)
+riskiest = contrib.sort_values("marginal_total_var_contrib", ascending=False).groupby("portfolio_type").head(5)
 ```
 
-### Equal-Risk Portfolio
+A contribution can be negative: a holding that hedges the rest of the portfolio lowers its variance.
+
+### P&L attribution
+
+#### `get_portfolio_stock_level_risk_model_pnl(date, weights, groupby_cols=[])`
+
+Each holding's return on `date`, times its weight, split into the part the factors explain and the residual; the factor part is split again into market, style and industry.
+
+```python
+pnl = rd.get_portfolio_stock_level_risk_model_pnl(date=sdate, weights=weights, groupby_cols=groupby_cols)
+# returns pd.DataFrame -> groupby_cols + ["msymbol_ukey", "residual_pnl", "factor_pnl", "market_pnl", "style_pnl", "industry_pnl"]
+pnl.groupby("portfolio_type")[["factor_pnl", "residual_pnl"]].sum()    # the portfolio's return on the day, split
+```
+
+`factor_pnl = market_pnl + style_pnl + industry_pnl`; the values are fractions of the portfolio.
+
+### Event sensitivity
+
+How the portfolio's **current** factor exposures would have done through past market events (e.g. an election result or a budget): the exposures on `date`, applied to each event window's factor returns. Only factor P&L is counted - stock-specific returns are not.
+
+`event_map` is a DataFrame with one row per event:
+
+| Column         | Value                                              |
+| -------------- | -------------------------------------------------- |
+| `"event_name"` | A label for the event                              |
+| `"start_date"` | First business date of the window (`DateTime` or `"YYYYMMDD"`) |
+| `"end_date"`   | Last business date of the window (inclusive)       |
+
+```python
+events = pd.DataFrame({
+    "event_name": ["Election results", "Budget"],
+    "start_date": [DateTime("20240603"), DateTime("20240722")],
+    "end_date":   [DateTime("20240605"), DateTime("20240724")],
+})
+```
+
+#### `get_event_sensitivity_stats_basic(date, weights, event_map, groupby_cols=[])`
+
+The total factor P&L of each portfolio over each event.
+
+```python
+df = rd.get_event_sensitivity_stats_basic(date=DateTime("20240731"), weights=weights, event_map=events, groupby_cols=groupby_cols)
+# returns pd.DataFrame -> groupby_cols + ["event_name", "start_date", "end_date", "event_pnl", "gmv", "event_return"]
+#   portfolio_type        event_name start_date  end_date  event_pnl  gmv  event_return
+# 0          equal            Budget   20240722  20240724   0.002375  1.0      0.002375
+# 1          equal  Election results   20240603  20240605   0.010392  1.0      0.010392
+# 2          top10            Budget   20240722  20240724  -0.000324  1.0     -0.000324
+# 3          top10  Election results   20240603  20240605   0.012863  1.0      0.012863
+```
+
+`event_pnl` is `sum over factors(exposure × compounded factor return over the window)`, in the same units as the weights; `gmv` is the sum of the weights (or the `"ref_gmv"` column of `weights`, if given); `event_return = event_pnl / gmv`.
+
+#### `get_event_sensitivity_stats(date, weights, event_map, groupby_cols=[])`
+
+The same, with the path through each event and the split by factor. Returns a tuple of three DataFrames:
+
+```python
+top, daily, factor = rd.get_event_sensitivity_stats(date=DateTime("20240731"), weights=weights, event_map=events, groupby_cols=groupby_cols)
+# top    -> the same as get_event_sensitivity_stats_basic
+# daily  -> groupby_cols + ["event_name", "start_date", "end_date", "datetime", "event_pnl", "event_return"]
+#           cumulative P&L from the start of the window to each date (the last date equals `top`)
+#   portfolio_type event_name start_date  end_date  datetime  event_pnl  event_return
+# 0          equal     Budget   20240722  20240724  20240722   0.002447      0.002447
+# 1          equal     Budget   20240722  20240724  20240723   0.002694      0.002694
+# 2          equal     Budget   20240722  20240724  20240724   0.002375      0.002375
+# factor -> groupby_cols + ["event_name", "start_date", "end_date", "factor_type", "factor_name", "factor_return",
+#                           "factor_exposure", "marginal_factor_var_contrib", "event_pnl", "event_return"]
+#           one row per factor: its compounded return over the window, the portfolio's exposure and the P&L from it
+factor.sort_values("event_pnl").head(3)     # the factors that hurt most
+```
+
+`factor_type` is Market, Style or Industry; `marginal_factor_var_contrib` is the factor's contribution to the portfolio's factor variance on `date` (a negative value means the factor reduces risk).
+
+### Equal-risk portfolio
 
 #### `build_equal_risk_portfolio(date, ukeys, risk_type="total")`
 
-Builds a long-only, fully invested portfolio whose securities have approximately equal total-risk contributions.
-
-| Parameter     | Type          | Description                 |
-| ------------- | ------------- | --------------------------- |
-| `date`      | `DateTime`  | Portfolio construction date |
-| `ukeys`     | `List[int]` | Candidate security keys     |
-| `risk_type` | `str`       | Risk objective; `"total"` |
+A long-only, fully invested portfolio of `ukeys` in which every holding contributes about the same amount of total risk - lower-risk stocks get larger weights.
 
 ```python
-equal_risk_weights = risk.build_equal_risk_portfolio(
-    date=date,
-    ukeys=ukeys,
-    risk_type="total",
-)
-# returns pd.DataFrame -> [col.MSYMBOL_UKEY, col.WEIGHT]
+erp = rd.build_equal_risk_portfolio(date=sdate, ukeys=ukeys)
+# returns pd.DataFrame -> ["msymbol_ukey", "weight"]   (weights sum to 1)
+#    msymbol_ukey    weight
+# 0       47253.0  0.014883
+# 1       78194.0  0.021107
 ```
+
+The result can be passed straight back in as `weights`.
 
 ---
 
 ## StatHelpers
 
-apply common statistical tools to help with data analysis on your scores: median absolute deviation, winsorization by percentile or by MAD, standardization, Spearman and Pearson correlation, and growth-rate regression.
+Common statistical tools for analysing scores and signals: median absolute deviation, winsorization by percentile or by MAD, standardization, Spearman and Pearson correlation, and a growth-rate regression.
 
 ```python
 import pandas as pd
-
-from mtech import StatHelpers
-from mtech import DateTime
-from mtech import columns as col
+from mtech import StatHelpers, DateTime
 
 stats = StatHelpers()
 ```
 
-Input DataFrames are serialized as records and returned transformations are reconstructed as new DataFrames. The caller's local DataFrame is therefore not modified by these API methods.
-
-### Constructor
-
-```python
-StatHelpers(base_url: str = None)
-```
-
-| Parameter    | Type    | Description                    |
-| ------------ | ------- | ------------------------------ |
-| `base_url` | `str` | Optional API base URL override |
+Input DataFrames are sent as records and the results come back as new DataFrames; your DataFrame is not modified.
 
 ### Methods
 
 #### `median_absolute_deviation(data, col_to_winsorize, scale=1.4826)`
 
-Returns the scaled median absolute deviation:
-
-```text
-scale * median(abs(x - median(x)))
-```
+The scaled median absolute deviation, a robust measure of spread: `scale * median(|x - median(x)|)`. With the default `scale` it estimates the standard deviation of normally distributed data, but is not thrown off by outliers.
 
 | Parameter            | Type             | Description                             |
 | -------------------- | ---------------- | --------------------------------------- |
@@ -1837,412 +1592,672 @@ scale * median(abs(x - median(x)))
 | `scale`            | `float`        | MAD scale factor (default: `1.4826`)  |
 
 ```python
-data = pd.DataFrame({"score": [1.0, 2.0, 3.0, 100.0]})
-
-mad = StatHelpers().median_absolute_deviation(
-    data=data,
-    col_to_winsorize="score",
-)
-# returns float
+data = pd.DataFrame({"score": [0.0, 1.0, 2.0, 3.0, 100.0]})
+stats.median_absolute_deviation(data=data, col_to_winsorize="score")
+# returns float -> 1.4826
 ```
 
-If the unscaled MAD is zero, the method returns `0.0`.
-
-MAD uses a direct median calculation; remove or fill missing target values first if NaNs should not propagate.
+Returns `0.0` if the unscaled MAD is zero. Remove or fill missing values first.
 
 ---
 
 #### `winsorize_by_mad(data, col_to_winsorize, num_stdev=3.0, remove_zeros=True)`
 
-Clips the target column to `median +/- num_stdev * scaled_MAD`.
+Clips the column to `median ± num_stdev × scaled MAD`.
 
 | Parameter            | Type             | Description                                                          |
 | -------------------- | ---------------- | -------------------------------------------------------------------- |
 | `data`             | `pd.DataFrame` | Input records                                                        |
 | `col_to_winsorize` | `str`          | Numeric column to clip                                               |
-| `num_stdev`        | `float`        | Number of scaled MADs used for each bound (default: `3.0`)         |
+| `num_stdev`        | `float`        | Number of scaled MADs for each bound (default: `3.0`)              |
 | `remove_zeros`     | `bool`         | Exclude zeros when estimating the median and MAD (default: `True`) |
 
 ```python
-winsorized = StatHelpers().winsorize_by_mad(
-    data=data,
-    col_to_winsorize="score",
-    num_stdev=3.0,
-    remove_zeros=True,
-)
-# returns pd.DataFrame with the same columns as data
+winsorized = stats.winsorize_by_mad(data=data, col_to_winsorize="score", num_stdev=3.0)
+# returns pd.DataFrame with the same columns as data; 100.0 is clipped to the upper bound
 ```
 
-`remove_zeros=True` affects bound estimation only; clipping is applied to every original row, including rows whose value is zero. If the bounds sample is empty or its MAD is zero, the values are returned unchanged.
+`remove_zeros=True` affects only the estimate of the bounds; clipping applies to every row. If the bounds sample is empty or its MAD is zero, the values are returned unchanged.
 
 ---
 
 #### `winsorize_by_percentile(data, col_to_winsorize, lower_quantile=0.01, upper_quantile=0.99, remove_zeros=True, bounds_filter_col=None)`
 
-Clips the target column to lower and upper percentile bounds.
+Clips the column to its lower and upper quantiles.
 
-| Parameter | Type | Description |
-|---|---|---|
-| `data` | `pd.DataFrame` | Input records |
-| `col_to_winsorize` | `str` | Numeric column to clip |
-| `lower_quantile` | `float` | Lower bound quantile (default: `0.01`) |
-| `upper_quantile` | `float` | Upper bound quantile (default: `0.99`) |
-| `remove_zeros` | `bool` | Exclude zeros when estimating bounds (default: `True`) |
-| `bounds_filter_col` | `str` | Optional boolean column; only `True` rows are used to estimate bounds |
+| Parameter             | Type             | Description                                                              |
+| --------------------- | ---------------- | ------------------------------------------------------------------------ |
+| `data`              | `pd.DataFrame` | Input records                                                            |
+| `col_to_winsorize`  | `str`          | Numeric column to clip                                                   |
+| `lower_quantile`    | `float`        | Lower bound quantile (default: `0.01`)                                 |
+| `upper_quantile`    | `float`        | Upper bound quantile (default: `0.99`)                                 |
+| `remove_zeros`      | `bool`         | Exclude zeros when estimating the bounds (default: `True`)             |
+| `bounds_filter_col` | `str`          | Optional boolean column; only `True` rows are used to estimate the bounds |
 
 ```python
 data = pd.DataFrame({
     "score": [0.0, 1.0, 2.0, 3.0, 100.0],
     "in_bounds_sample": [False, True, True, True, True],
 })
-
-winsorized = StatHelpers().winsorize_by_percentile(
-    data=data,
-    col_to_winsorize="score",
-    lower_quantile=0.01,
-    upper_quantile=0.99,
-    bounds_filter_col="in_bounds_sample",
+winsorized = stats.winsorize_by_percentile(
+    data=data, col_to_winsorize="score",
+    lower_quantile=0.05, upper_quantile=0.95, bounds_filter_col="in_bounds_sample",
 )
 # returns pd.DataFrame with the same columns as data
 ```
 
-The optional filter and `remove_zeros` restrict only the rows used to estimate bounds. The resulting bounds are applied to the full target column.
+The filter and `remove_zeros` only restrict the rows used to estimate the bounds; the bounds are applied to the whole column.
 
 ---
 
 #### `standardize_scores(data, date, col_to_standardize, remove_zeros=True, market_cap_weighted_mean=False, estu_filter=False)`
 
-Standardizes a score as `(value - mean) / sample_standard_deviation`.
+Turns a score into a z-score: `(value - mean) / standard deviation`.
 
-| Parameter                    | Type             | Description                                                                                 |
-| ---------------------------- | ---------------- | ------------------------------------------------------------------------------------------- |
-| `data`                     | `pd.DataFrame` | Input records                                                                               |
-| `date`                     | `str`          | Date used when market-cap data is required                                                  |
-| `col_to_standardize`       | `str`          | Numeric column to standardize                                                               |
-| `remove_zeros`             | `bool`         | Exclude zeros from moment estimation and leave zero positions unchanged (default: `True`) |
-| `market_cap_weighted_mean` | `bool`         | Use a market-cap-weighted mean (default: `False`)                                         |
-| `estu_filter`              | `bool`         | Estimate moments using only rows where `col.IN_ESTU` is `True` (default: `False`)     |
+| Parameter                    | Type             | Description                                                                                  |
+| ---------------------------- | ---------------- | -------------------------------------------------------------------------------------------- |
+| `data`                     | `pd.DataFrame` | Input records                                                                                |
+| `date`                     | `DateTime`     | Date of the market caps used when `market_cap_weighted_mean=True`                          |
+| `col_to_standardize`       | `str`          | Numeric column to standardize                                                                |
+| `remove_zeros`             | `bool`         | Leave zeros at zero and exclude them from the mean and deviation (default: `True`)         |
+| `market_cap_weighted_mean` | `bool`         | Centre on the market-cap-weighted mean instead of the simple mean (default: `False`)       |
+| `estu_filter`              | `bool`         | Estimate the mean and deviation from rows where `"in_estu"` is `True` only (default: `False`) |
 
 ```python
 scores = pd.DataFrame({
-    # Obtain real ukeys from Universe as shown in Quick Start.
-    col.MSYMBOL_UKEY: ukeys[:3],
-    col.IN_ESTU: [True, True, False],
-    "score": [1.2, 2.4, 0.0],
+    "msymbol_ukey": ukeys[:6],
+    "in_estu": [True, True, True, True, True, False],
+    "score": [1.2, 2.4, 0.0, -0.5, 3.1, 0.7],
 })
-
-standardized = StatHelpers().standardize_scores(
-    data=scores,
-    date=DateTime("20240131"),
-    col_to_standardize="score",
-    remove_zeros=True,
-    market_cap_weighted_mean=True,
-    estu_filter=True,
+standardized = stats.standardize_scores(
+    data=scores, date=DateTime("20240628"), col_to_standardize="score",
+    market_cap_weighted_mean=True, estu_filter=True,
 )
 # returns pd.DataFrame with "score" standardized
 ```
 
-`estu_filter=True` requires `col.IN_ESTU`. `market_cap_weighted_mean=True` requires `col.MSYMBOL_UKEY` and uses a weighted mean but an unweighted sample standard deviation.
+`estu_filter=True` needs an `"in_estu"` column (see `RiskDecomposition.get_universe`); `market_cap_weighted_mean=True` needs `"msymbol_ukey"` and uses a weighted mean with an unweighted standard deviation.
 
 ---
 
-#### `spearman_rank_correlation(data, col_x, col_y)`
+#### `spearman_rank_correlation(data, col_x, col_y)` / `pearson_rank_correlation(data, col_x, col_y)`
 
-Computes Spearman rank correlation and its p-value, omitting missing pairs.
-
-| Parameter | Type             | Description           |
-| --------- | ---------------- | --------------------- |
-| `data`  | `pd.DataFrame` | Input observations    |
-| `col_x` | `str`          | First numeric column  |
-| `col_y` | `str`          | Second numeric column |
+Correlation between two columns and its p-value, ignoring rows where either is missing. **Spearman** correlates the ranks (robust to outliers; the usual "rank IC" of a signal against forward returns); **Pearson** correlates the values.
 
 ```python
-correlation_data = pd.DataFrame({
-    "signal": [0.2, 0.8, 0.5, 0.1],
-    "forward_return": [0.01, 0.04, 0.02, -0.01],
+ic_data = pd.DataFrame({
+    "signal":         [0.2, 0.8, 0.5, 0.1, 0.9],
+    "forward_return": [0.01, 0.04, 0.02, -0.01, 0.03],
 })
-
-result = StatHelpers().spearman_rank_correlation(
-    data=correlation_data,
-    col_x="signal",
-    col_y="forward_return",
-)
-# returns pd.DataFrame -> [col.CORRELATION, col.P_VALUE]
-```
-
----
-
-#### `pearson_rank_correlation(data, col_x, col_y)`
-
-Computes the Pearson product-moment correlation coefficient.
-
-| Parameter | Type             | Description           |
-| --------- | ---------------- | --------------------- |
-| `data`  | `pd.DataFrame` | Input observations    |
-| `col_x` | `str`          | First numeric column  |
-| `col_y` | `str`          | Second numeric column |
-
-```python
-correlation_data = pd.DataFrame({
-    "signal": [0.2, 0.8, 0.5, 0.1],
-    "forward_return": [0.01, 0.04, 0.02, -0.01],
-})
-
-result = StatHelpers().pearson_rank_correlation(
-    data=correlation_data,
-    col_x="signal",
-    col_y="forward_return",
-)
-# returns pd.DataFrame -> [col.CORRELATION, col.P_VALUE]
+stats.spearman_rank_correlation(data=ic_data, col_x="signal", col_y="forward_return")
+# returns pd.DataFrame -> ["correlation", "p_value"]
+#    correlation   p_value
+# 0          0.9  0.037386
 ```
 
 ---
 
 #### `growth_rate_regression(data, lhs_col, rhs_col)`
 
-Fits an equal-weight linear regression:
-
-```text
-lhs = intercept + beta * rhs + error
-```
-
-The method does not convert either input to a growth rate; callers must supply the intended transformed values.
-
-| Parameter   | Type             | Description                 |
-| ----------- | ---------------- | --------------------------- |
-| `data`    | `pd.DataFrame` | Regression observations     |
-| `lhs_col` | `str`          | Dependent-variable column   |
-| `rhs_col` | `str`          | Independent-variable column |
+Fits `lhs = intercept + beta × rhs + error` (equal weights) and returns the slope and the mean of `lhs`. It does not transform the inputs - pass the growth rates (or whatever series) you want regressed.
 
 ```python
-regression_data = pd.DataFrame({
+reg_data = pd.DataFrame({
     "earnings_growth": [0.08, 0.12, 0.18, 0.21],
-    "revenue_growth": [0.05, 0.09, 0.13, 0.17],
+    "revenue_growth":  [0.05, 0.09, 0.13, 0.17],
 })
-
-result = StatHelpers().growth_rate_regression(
-    data=regression_data,
-    lhs_col="earnings_growth",
-    rhs_col="revenue_growth",
-)
-# returns pd.DataFrame -> [col.BETA, col.LHS_AVERAGE]
+stats.growth_rate_regression(data=reg_data, lhs_col="earnings_growth", rhs_col="revenue_growth")
+# returns pd.DataFrame -> ["beta", "lhs_average"]
+#     beta  lhs_average
+# 0  1.125       0.1475
 ```
 
 ---
 
 ## MFData
 
-Access mutual fund scheme metadata, NAVs, returns, holdings, AUM, benchmarks, expenses, and trades through the MF data API.
+Indian mutual funds: scheme lists and metadata, NAVs and returns, benchmarks, holdings, AUM, expense ratios and trades.
 
 ```python
-from mtech import MFData
-from mtech import DateTime
+from mtech import MFData, DateTime
 from mtech.enums import MFPlanType, MFOptionType, MFDistributionType
 
-mf = MFData()
-date = DateTime("20240628")
+mf    = MFData()
+sdate = DateTime("20240628")
+edate = DateTime("20240731")
 ```
 
-### Scheme and Fund Discovery
+### Identifying a scheme
 
-| Method                                                                                                      | Parameters                                                                      | Returns          | Description                                      |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------ |
-| `get_scheme_master_data()`                                                                                | —                                                                              | `pd.DataFrame` | Retrieve scheme master data                      |
-| `get_all_fund_schemes()`                                                                                  | —                                                                              | `pd.DataFrame` | Retrieve all fund-scheme combinations            |
-| `get_all_funds(short_name=False)`                                                                         | `short_name: bool`                                                            | `List[str]`    | Get all fund names, optionally using short names |
-| `get_all_categories()`                                                                                    | —                                                                              | `List[str]`    | Get all scheme categories                        |
-| `get_all_schemes_for_fund(fund_name, curr_scheme_flag=True, short_fund_name=False)`                       | `fund_name: str`, `curr_scheme_flag: bool`, `short_fund_name: bool`       | `pd.DataFrame` | Get schemes belonging to a fund                  |
-| `get_all_fund_schemes_for_scheme_category(scheme_category, curr_scheme_flag=True, short_fund_name=False)` | `scheme_category: str`, `curr_scheme_flag: bool`, `short_fund_name: bool` | `pd.DataFrame` | Get fund-scheme combinations for a category      |
-
-### Scheme Metadata and Benchmarks
-
-| Method                                                                                          | Parameters                                                                                                       | Returns          | Description                                  |
-| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------- | -------------------------------------------- |
-| `get_scheme_meta_data(fund_scheme_names=[], override_amfi_codes=[])`                          | `fund_scheme_names: List[Tuple[str, str]]`, `override_amfi_codes: List[int]`                                 | `pd.DataFrame` | Retrieve scheme metadata                     |
-| `get_scheme_benchmark_details(fund_scheme_names, override_amfi_codes=[])`                     | `fund_scheme_names: List[Tuple[str, str]]`, `override_amfi_codes: List[int]`                                 | `pd.DataFrame` | Retrieve benchmark details for schemes       |
-| `get_scheme_benchmark_constituents(date, fund_scheme_names, override_amfi_codes=[])`          | `date: DateTime`, `fund_scheme_names: List[Tuple[str, str]]`, `override_amfi_codes: List[int]`             | `pd.DataFrame` | Retrieve benchmark constituents as of a date |
-| `get_scheme_benchmark_daily_returns(date_times, fund_scheme_names, override_amfi_codes=None)` | `date_times: List[DateTime]`, `fund_scheme_names: List[Tuple[str, str]]`, `override_amfi_codes: List[int]` | `pd.DataFrame` | Retrieve daily benchmark returns             |
-
-`fund_scheme_names` is a list of `(fund_name, scheme_name)` tuples. `override_amfi_codes` can be used to query by AMFI scheme codes.
-
-### NAV and Returns
-
-The NAV and return methods accept scheme filters and plan/option/distribution filters. The defaults are direct plan, growth option, and not-applicable distribution type.
-
-| Method                                                                                                                                                                                                                           | Parameters                                                                              | Returns          | Description                                                |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ---------------- | ---------------------------------------------------------- |
-| `get_nav(date_times, fund_scheme_names=[], plan_types=[MFPlanType.DIRECT], option_types=[MFOptionType.GROWTH], distribution_types=[MFDistributionType.NOT_APPLICABLE], override_amfi_codes=[])`                                | Dates, optional scheme tuples, plan/option/distribution types, optional AMFI codes      | `pd.DataFrame` | Retrieve NAV observations                                  |
-| `get_daily_returns(date_times, fund_scheme_names=[], plan_types=[MFPlanType.DIRECT], option_types=[MFOptionType.GROWTH], distribution_types=[MFDistributionType.NOT_APPLICABLE], override_amfi_codes=[])`                      | Same filters as `get_nav`                                                             | `pd.DataFrame` | Retrieve daily scheme returns                              |
-| `get_cumulative_daily_returns(start_date, end_date, fund_scheme_names=[], plan_types=[MFPlanType.DIRECT], option_types=[MFOptionType.GROWTH], distribution_types=[MFDistributionType.NOT_APPLICABLE], override_amfi_codes=[])` | `start_date: DateTime`, `end_date: DateTime`, plus scheme and plan filters          | `pd.DataFrame` | Retrieve cumulative daily scheme returns over a date range |
-| `get_cumulative_daily_benchmark_returns(start_date, end_date, fund_scheme_names=[], override_amfi_codes=[])`                                                                                                                   | `start_date: DateTime`, `end_date: DateTime`, optional scheme tuples and AMFI codes | `pd.DataFrame` | Retrieve cumulative benchmark returns over a date range    |
+A scheme is named by a `(fund_name, scheme_name)` tuple - the fund house and the scheme, as in `get_all_fund_schemes()`:
 
 ```python
-nav = mf.get_nav(
-    date_times=[date],
-    fund_scheme_names=[("Axis Asset Management", "Large Cap Fund")],
-)
-returns = mf.get_daily_returns(date_times=[date])
+schemes = [("360 ONE Asset Management", "ELSS Tax Saver Nifty 50 Index Fund")]
 ```
 
-### Holdings, AUM, Expenses, and Trades
+Methods that take `fund_scheme_names` take a list of these. Alternatively pass AMFI scheme codes in `override_amfi_codes` (a list of `int`).
 
-| Method                                                                                                                                                                      | Parameters                                                                                    | Returns          | Description                         |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------- |
-| `get_holdings(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, aggregate=False, use_original_company_names=False, short_fund_name=False)` | Dates, optional scheme tuples/AMFI codes, current-scheme flag, aggregation and naming options | `pd.DataFrame` | Retrieve scheme holdings            |
-| `get_active_holdings(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, aggregate=False)`                                                   | Dates, optional scheme tuples/AMFI codes, current-scheme flag and aggregation option          | `pd.DataFrame` | Retrieve active holdings            |
-| `get_fund_scheme_aum(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True)`                                                                    | Dates, optional scheme tuples/AMFI codes and current-scheme flag                              | `pd.DataFrame` | Retrieve fund-scheme AUM            |
-| `get_expense_ratio_data(date_times, fund_scheme_names=[], override_amfi_codes=[])`                                                                                        | Dates, optional scheme tuples and AMFI codes                                                  | `pd.DataFrame` | Retrieve expense-ratio data         |
-| `get_trades(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, aggregate=False)`                                                            | Dates, optional scheme tuples/AMFI codes, current-scheme flag and aggregation option          | `pd.DataFrame` | Retrieve scheme trades              |
-| `get_scheme_start_end_dates(fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, short_fund_name=False)`                                                  | Optional scheme tuples/AMFI codes, current-scheme flag and short-name option                  | `pd.DataFrame` | Retrieve scheme start and end dates |
+Each scheme has several **share classes**: plan (`MFPlanType.DIRECT` / `REGULAR`), option (`MFOptionType.GROWTH` or an IDCW option) and distribution type (`MFDistributionType.PAYOUT` / `REINVEST`, or `NOT_APPLICABLE` for growth). NAV and return methods default to the direct-growth class; pass other values to get other classes.
 
-### Usage Notes
+`curr_scheme_flag=True` (the default where offered) works with the schemes' current names, so a renamed scheme is listed and found under its present name; `False` uses the names at the time.
 
-- `date_times` is a list of `DateTime` objects.
-- `fund_scheme_names` is a list of `(fund_name, scheme_name)` tuples.
-- `override_amfi_codes` is a list of integer AMFI scheme codes.
-- Methods that accept `curr_scheme_flag` can filter to current schemes when it is `True`.
-- Methods that accept `aggregate` provide an option to aggregate the returned holdings, active holdings, or trades.
-- The methods return either a `pd.DataFrame` or, for fund/category name lists, a `List[str]`.
+### Scheme lists
+
+#### `get_all_fund_schemes()`
+
+Every share class of every scheme.
+
+```python
+df = mf.get_all_fund_schemes()
+# returns pd.DataFrame -> ["amfi_mf_code", "fund_name", "short_fund_name", "scheme_name", "curr_fund_name", "curr_scheme_name",
+#                          "mf_plan_type", "mf_option_type", "mf_distribution_type", "mf_category"]   (~10,500 rows)
+```
+
+#### `get_scheme_master_data()`
+
+The full scheme master: the columns above plus fund manager, minimum investment, loads, benchmark, riskometer, scheme type, inception / launch dates, ISINs and more (40 columns).
+
+#### `get_all_funds(short_name=False)` / `get_all_categories()`
+
+```python
+mf.get_all_funds()                    # ["360 ONE Asset Management", "ASK Asset Management", ...]   (55 fund houses)
+mf.get_all_funds(short_name=True)     # ["360 ONE", "ASK", "Abakkus", "Aditya Birla SL", ...]
+mf.get_all_categories()               # ["10 year Constant Maturity Gilt Fund", "Aggressive Hybrid Fund", ...]   (140 categories)
+```
+
+#### `get_all_schemes_for_fund(fund_name, curr_scheme_flag=True, short_fund_name=False)` / `get_all_fund_schemes_for_scheme_category(scheme_category, curr_scheme_flag=True, short_fund_name=False)`
+
+The schemes of one fund house, or of one category across fund houses.
+
+```python
+mf.get_all_schemes_for_fund("360 ONE Asset Management")
+mf.get_all_fund_schemes_for_scheme_category("Flexi Cap Fund")
+# returns pd.DataFrame -> ["fund_name", "curr_scheme_name"]
+```
+
+`short_fund_name=True` matches and returns the short fund name (e.g. `"360 ONE"`).
+
+### Scheme details and benchmarks
+
+#### `get_scheme_meta_data(fund_scheme_names=[], override_amfi_codes=[])`
+
+```python
+mf.get_scheme_meta_data(fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["fund_name", "short_fund_name", "scheme_name", "curr_fund_name", "curr_scheme_name", "mf_category",
+#                          "mf_investment_type", "mf_fund_manager", "mf_benchmark_name", "mf_inception_date", "mf_entry_load",
+#                          "mf_exit_load", "data_start_date", "data_end_date"]
+```
+
+`data_start_date` / `data_end_date` are the range with data available for the scheme.
+
+#### `get_scheme_start_end_dates(fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, short_fund_name=False)`
+
+```python
+mf.get_scheme_start_end_dates(fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["fund_name", "scheme_name", "mf_plan_type", "mf_option_type", "mf_distribution_type", "amfi_mf_code",
+#                          "mf_launch_date", "mf_inception_date", "data_start_date", "data_end_date"]
+```
+
+#### `get_scheme_benchmark_details(fund_scheme_names, override_amfi_codes=[])`
+
+The benchmark each scheme reports against, and how it is built from indices.
+
+```python
+mf.get_scheme_benchmark_details(fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["amfi_mf_code", "fund_name", "scheme_name", "mf_benchmark_name", "benchmark_composition"]
+#   mf_benchmark_name benchmark_composition
+# 0      Nifty 50 TRI        [['NIFTY', 1]]
+```
+
+`benchmark_composition` lists `[index, weight]` pairs - a hybrid fund's benchmark is a blend of indices.
+
+#### `get_scheme_benchmark_constituents(date, fund_scheme_names, override_amfi_codes=[])`
+
+The stocks in each scheme's benchmark on `date`, with their weights.
+
+```python
+mf.get_scheme_benchmark_constituents(date=sdate, fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "anchor_date", "next_anchor_date", "amfi_mf_code", "fund_name", "scheme_name",
+#                          "benchmark_name", "msymbol_ukey", "company_name", "financial_type_name", "weight"]
+```
+
+#### `get_scheme_benchmark_daily_returns(date_times, fund_scheme_names, override_amfi_codes=None)` / `get_cumulative_daily_benchmark_returns(start_date, end_date, fund_scheme_names=[], override_amfi_codes=[])`
+
+The daily return of each scheme's benchmark, or its compounded return over a range.
+
+```python
+mf.get_scheme_benchmark_daily_returns(date_times=[sdate], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "amfi_mf_code", "fund_name", "scheme_name", "benchmark_name", "return"]
+
+mf.get_cumulative_daily_benchmark_returns(start_date=sdate, end_date=edate, fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["fund_name", "scheme_name", "benchmark_name", "return"]
+```
+
+### NAV and returns
+
+All four take the share-class filters `plan_types=[MFPlanType.DIRECT]`, `option_types=[MFOptionType.GROWTH]`, `distribution_types=[MFDistributionType.NOT_APPLICABLE]` (the defaults shown), plus `fund_scheme_names` and `override_amfi_codes`.
+
+#### `get_nav(date_times, fund_scheme_names=[], ...)`
+
+```python
+nav = mf.get_nav(date_times=[sdate], fund_scheme_names=schemes, plan_types=[MFPlanType.DIRECT, MFPlanType.REGULAR])
+# returns pd.DataFrame -> ["fund_name", "scheme_name", "mf_plan_type", "mf_option_type", "mf_distribution_type", "amfi_mf_code",
+#                          "datetime", "mf_nav"]
+#                      scheme_name        mf_plan_type  amfi_mf_code  datetime   mf_nav
+# 0  ELSS Tax Saver Nifty 50 Index Fund  MFPlanType.REGULAR      151164.0  20240628  13.3218
+# 1  ELSS Tax Saver Nifty 50 Index Fund   MFPlanType.DIRECT      151165.0  20240628  13.3719
+```
+
+#### `get_daily_returns(date_times, fund_scheme_names=[], ...)` / `get_cumulative_daily_returns(start_date, end_date, fund_scheme_names=[], ...)`
+
+Daily NAV returns, or their compounded return over a range.
+
+```python
+mf.get_daily_returns(date_times=[sdate], fund_scheme_names=schemes)
+# returns pd.DataFrame -> share-class columns + ["datetime", "return"]
+
+mf.get_cumulative_daily_returns(start_date=sdate, end_date=edate, fund_scheme_names=schemes)
+# returns pd.DataFrame -> share-class columns + ["return"]
+```
+
+Comparing `get_cumulative_daily_returns` with `get_cumulative_daily_benchmark_returns` over the same range gives a scheme's excess return.
+
+### Expenses
+
+#### `get_expense_ratio_data(date_times, fund_scheme_names=[], override_amfi_codes=[])`
+
+The total expense ratio (TER) by component, per plan.
+
+```python
+mf.get_expense_ratio_data(date_times=[sdate], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "mf_plan_type", "mf_expense_ratio_type", "mf_expense_ratio_percentage"]
+#        mf_plan_type                           mf_expense_ratio_type  mf_expense_ratio_percentage
+# 0  MFPlanType.REGULAR                                        Base TER                       0.0052
+# 1  MFPlanType.REGULAR  Additional expense as per Regulation 52(6A)(b)                       0.0000
+```
+
+`mf_expense_ratio_percentage` is a fraction (`0.0052` = 0.52% a year); sum the components for the total TER.
+
+### Holdings, AUM and trades
+
+Monthly portfolio disclosures. `date_times` are month-end dates; each date returns the portfolio disclosed for that month.
+
+> These methods read a large dataset and can take a while; ask for a few schemes and dates at a time.
+
+| Method                                                                                                                                          | Returns                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `get_holdings(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, aggregate=False, use_original_company_names=False, short_fund_name=False)` | Every holding of each scheme: security, instrument type, weight, market value, quantity, and for bonds rating and yields |
+| `get_active_holdings(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, aggregate=False)`                       | Each holding's weight in the scheme vs. in its benchmark                                 |
+| `get_fund_scheme_aum(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True)`                                        | Each scheme's AUM                                                                        |
+| `get_trades(date_times, fund_scheme_names=[], override_amfi_codes=[], curr_scheme_flag=True, aggregate=False)`                                | What each scheme bought and sold over the month                                          |
+
+```python
+month_end = DateTime("20240630")
+holdings = mf.get_holdings(date_times=[month_end], fund_scheme_names=schemes, aggregate=True)
+# includes ["datetime", "fund_name", "scheme_name", "msymbol_ukey", "exchange_symbol", "company_name", "isin",
+#           "financial_type_name", "mf_reported_sector", "rating", "yield_to_maturity", "yield_to_call",
+#           "weight", "semv", "quantity"]
+
+active = mf.get_active_holdings(date_times=[month_end], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "msymbol_ukey", "financial_type_name", "portfolio_semv",
+#                          "portfolio_weight", "benchmark_weight", "active_weight", "publish_date"]
+
+aum = mf.get_fund_scheme_aum(date_times=[month_end], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "aum"]   (₹ crores)
+
+trades = mf.get_trades(date_times=[month_end], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "msymbol_ukey", "company_name", "financial_type_name", "trade"]
+```
+
+- **`aggregate=True`** merges multiple lines of the same security (e.g. the same stock reported twice) into one, summing weight, value and quantity.
+- **`use_original_company_names=True`** keeps the company names as the fund reported them, instead of the standardised names.
+- **Active weight** is `portfolio_weight - benchmark_weight`: positive = overweight. A benchmark stock the scheme does not hold appears with `portfolio_weight` 0.
+- **Trades** compare each month-end holding with the previous month-end's, after letting the previous weights drift with each security's return - so `trade` is the change in weight that came from buying or selling, not from price moves. Positive = bought.
+
+---
+
+## OptionsMargin
+
+NSE F&O exchange margins - SPAN plus exposure (extreme loss) margin - for portfolios of futures and options, computed from NSE Clearing's daily SPAN risk-parameter files (from 2008). Use it to see the margin a position needs, how much a trade adds or saves, how much hedging reduces margin, and how the portfolio fares under SPAN's stress scenarios.
+
+```python
+import pandas as pd
+from mtech import OptionsMargin, DateTime
+from mtech.enums import MarginBasis
+
+om   = OptionsMargin()
+date = DateTime("20261127")
+```
+
+### How the margin is computed
+
+For each underlying (NIFTY, RELIANCE, ...) SPAN nets every futures and options position on it; there are no offsets between different underlyings.
+
+1. **Scan risk.** Each contract's loss is evaluated under 16 scenarios of the underlying's price (moves of up to its price scan range, and two extreme moves of twice it, counted at 35%) and volatility (up / down). The scan risk is the portfolio's largest scenario loss.
+2. **Calendar spread charge.** Scan risk treats all expiries as moving together; this charge adds back the risk of expiries moving apart for positions spread across expiries.
+3. **Short option minimum.** A floor per short option (only before 2016).
+4. **SPAN margin** = `max(scan risk + calendar spread charge, short option minimum)`.
+5. **Exposure margin.** An extra percentage of the notional value of futures and short options; on an index option's expiry day, short positions in the expiring options pay an additional expiry-day margin.
+6. **Total margin** = SPAN margin + exposure margin - the exchange's initial margin. Option premiums count as collateral: long options add their value, short options are a liability, so the collateral actually needed is `total_margin - net_option_value`.
+
+### Positions
+
+`positions` is a DataFrame in one of two forms; quantities are **signed units** (lots × lot size; negative = short).
+
+**By ukey** - `"msymbol_ukey"` and `"quantity"`; get the ukeys from `MarketData.get_options_chain` or `SecurityInfo.get_active_futures_contracts_for_underlying`:
+
+```python
+positions = pd.DataFrame({
+    "msymbol_ukey": [1436792, 1893095],    # NIFTY 29-Dec-2026 25000 PE and 26200 CE
+    "quantity":     [-65, -65],            # short 1 lot each (lot size 65) - a short strangle
+})
+```
+
+**By contract** - no ukeys needed:
+
+| Column                         | Value                                                 |
+| ------------------------------ | ----------------------------------------------------- |
+| `"underlying_exchange_symbol"` | NSE symbol of the underlying, e.g. `"NIFTY"`, `"RELIANCE"` (the symbol on the date) |
+| `"instrument_type"`            | `"FUT"` or `"OPT"`                                   |
+| `"expiration_date"`            | Expiry as `"YYYYMMDD"` (or a `DateTime`)              |
+| `"option_type"`                | `"CE"` / `"PE"`; `None` for futures                   |
+| `"strike_price"`               | Strike; `NaN` for futures                             |
+| `"quantity"`                   | Signed units                                          |
+
+```python
+positions_by_contract = pd.DataFrame({
+    "underlying_exchange_symbol": ["NIFTY", "NIFTY"],
+    "instrument_type":            ["OPT", "OPT"],
+    "expiration_date":            ["20261229", "20261229"],
+    "option_type":                ["PE", "CE"],
+    "strike_price":               [25000.0, 26200.0],
+    "quantity":                   [-65, -65],
+})
+```
+
+Both forms give the same results. Use one form per call: in `incremental_margin`, `positions` and `trades` must be in the same form. Positions in contracts that have expired by the date are left out; positions in the same contract are netted. The examples below use the ukey form.
+
+### Basis
+
+Every method takes `basis`:
+
+| `MarginBasis`                    | Meaning                                                                                              |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `MarginBasis.END_OF_DAY` (default) | Positions carried overnight from the date's close: that day's end-of-day SPAN file. Contracts expiring on the date are settled, so not margined |
+| `MarginBasis.START_OF_DAY`       | Positions held during the date's session: the previous day's end-of-day file, with the expiry-day rules for contracts expiring on the date |
+
+The plain strings `"end_of_day"` / `"start_of_day"` work too.
+
+### Methods
+
+#### `portfolio_margin(date, positions, basis=MarginBasis.END_OF_DAY)`
+
+The margin of a portfolio on a date, per underlying and in total.
+
+```python
+df = om.portfolio_margin(date=date, positions=positions)
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "worst_scenario", "notional_value", "scan_risk",
+#                          "calendar_spread_charge", "short_option_minimum_charge", "span_margin", "exposure_margin",
+#                          "expiry_day_exposure_margin", "total_margin", "long_option_value", "short_option_value",
+#                          "net_option_value", "collateral_required"]
+#    datetime underlying_exchange_symbol  worst_scenario  notional_value  scan_risk  span_margin  exposure_margin  total_margin  net_option_value  collateral_required
+# 0  20261127                      NIFTY            11.0       3328936.0   99407.75     99407.75         66578.72     165986.47          -25454.0            191440.47
+# 1  20261127                      TOTAL             NaN       3328936.0   99407.75     99407.75         66578.72     165986.47          -25454.0            191440.47
+```
+
+One row per underlying and a `TOTAL` row. All amounts are in ₹.
+
+| Column                                    | Meaning                                                                                       |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `notional_value`                        | Futures at their price, options at the underlying's price, × \|quantity\|                     |
+| `scan_risk`, `worst_scenario`           | Largest loss over the 16 scenarios, and which scenario (1–16; see `scenario_pnl`)          |
+| `calendar_spread_charge`                | SPAN's charge for positions across expiries                                                   |
+| `short_option_minimum_charge`           | Short option minimum                                                                          |
+| `span_margin`                           | `max(scan_risk + calendar_spread_charge, short_option_minimum_charge)`                      |
+| `exposure_margin`                       | Exposure margin, including `expiry_day_exposure_margin`                                     |
+| `total_margin`                          | `span_margin + exposure_margin` - the exchange's initial margin                            |
+| `long_option_value`, `short_option_value`, `net_option_value` | Option premiums at the day's settlement prices; net = long − short    |
+| `collateral_required`                   | `total_margin - net_option_value` - the cash or collateral to post (negative when long options are worth more than the margin) |
+
+---
+
+#### `margin_history(date_times, positions, basis=MarginBasis.END_OF_DAY)`
+
+`portfolio_margin` on each of several dates - e.g. the margin a strategy ties up through a backtest.
+
+- **Fixed positions** (no `"datetime"` column) are held on every date; contracts that have expired by a date are left out on it.
+- **Positions per date**: add a `"datetime"` column (`"YYYYMMDD"` or `DateTime`); each date uses its own rows, and a date without positions gets a zero `TOTAL` row.
+
+```python
+dates = [DateTime("20261125"), DateTime("20261126"), DateTime("20261127")]
+hist = om.margin_history(date_times=dates, positions=positions)
+# returns pd.DataFrame -> same columns as portfolio_margin, for every date
+totals = hist[hist["underlying_exchange_symbol"] == "TOTAL"][["datetime", "total_margin", "collateral_required"]]
+```
+
+Dates with no SPAN file (exchange holidays) are left out.
+
+---
+
+#### `incremental_margin(date, positions, trades, basis=MarginBasis.END_OF_DAY)`
+
+How the margin changes if `trades` are added to `positions`: `portfolio_margin(positions + trades) - portfolio_margin(positions)`. A hedging trade gives a negative `incremental_margin`; to model closing a position, trade the opposite quantity. `trades` takes the same two forms as `positions`.
+
+```python
+trades = pd.DataFrame({"msymbol_ukey": [1866135], "quantity": [65]})   # buy 1 lot of NIFTY Dec-2026 futures
+df = om.incremental_margin(date=date, positions=positions, trades=trades)
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "incremental_margin",
+#                          <each portfolio_margin column>_after, <each portfolio_margin column>_before]
+#    datetime underlying_exchange_symbol  incremental_margin  total_margin_after  total_margin_before
+# 0  20261127                      NIFTY       174582.591587       340569.062975        165986.471389
+```
+
+`incremental_margin` is the change in `total_margin`.
+
+---
+
+#### `hedge_benefit(date, positions, basis=MarginBasis.END_OF_DAY)`
+
+The margin saved by holding the positions together: the sum of each position's margin on its own, minus the portfolio's margin. E.g. a short call hedged by a long future needs far less margin than the two separately.
+
+```python
+df = om.hedge_benefit(date=date, positions=positions)
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "standalone_margin", "total_margin", "hedge_benefit", "hedge_benefit_pct"]
+```
+
+`hedge_benefit_pct` is `hedge_benefit / standalone_margin` (a fraction).
+
+---
+
+#### `scenario_pnl(date, positions, basis=MarginBasis.END_OF_DAY)`
+
+The profit or loss of the positions under each of SPAN's 16 scenarios, per underlying and in total - a stress test at the exchange's own scenarios, taken from the SPAN risk arrays (no pricing model needed).
+
+```python
+df = om.scenario_pnl(date=date, positions=positions)
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "scenario", "scenario_price_move", "scenario_volatility_move",
+#                          "scenario_weight", "price_scan", "pnl"]   (16 rows per underlying, and 16 TOTAL rows)
+#    scenario  scenario_price_move  scenario_volatility_move  scenario_weight  price_scan           pnl
+# 0         1             0.000000                         1              1.0     2381.47 -11805.949821
+# 1         2             0.000000                        -1              1.0     2381.47  14807.000198
+# 2         3             0.333333                         1              1.0     2381.47 -26441.350060
+```
+
+| Column                          | Meaning                                                                                        |
+| ------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `scenario`                    | 1–16                                                                                           |
+| `scenario_price_move`         | Price move as a fraction of the price scan range (`±1/3`, `±2/3`, `±1`, and `±2` for 15–16) |
+| `scenario_volatility_move`    | `1` volatility up, `-1` down, `0` unchanged                                                |
+| `scenario_weight`             | `1`, or `0.35` for the extreme scenarios 15–16                                           |
+| `price_scan`                  | The underlying's price scan range in index points / ₹ (NaN on `TOTAL` rows)                |
+| `pnl`                         | Profit (positive) or loss (negative) in ₹, already weighted                                |
+
+The `TOTAL` rows add up the underlyings' P&L in the same scenario, i.e. as if every underlying made its own scenario move at once (a perfectly correlated stress).
+
+---
+
+#### `contract_margin(date, underlyings=None, basis=MarginBasis.END_OF_DAY)`
+
+A margin sheet: the margin of one unit of every listed futures and options contract on its own, long and short - for the whole F&O market, or for the given underlyings.
+
+```python
+sheet = om.contract_margin(date=date, underlyings=["NIFTY"])
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "instrument_type", "expiration_date", "option_type", "strike_price",
+#                          "close_price", "underlying_price", "delta", "volatility", "is_index", "is_deep_otm", "notional_value",
+#                          "long_margin", "short_margin", "long_margin_pct", "short_margin_pct"]
+#   instrument_type expiration_date option_type  strike_price  close_price  long_margin  short_margin  short_margin_pct
+# 0             FUT        20261229        None           NaN      25699.3  2919.756020   2899.425941          0.112821
+```
+
+- Margins are for **one unit**: multiply by the lot size for one lot.
+- A long option's `long_margin` is its SPAN risk, which is covered by paying the premium (`close_price`) in full; the collateral a long option needs beyond its premium is `max(long_margin - close_price, 0)`, usually 0.
+- `long_margin_pct` / `short_margin_pct` are the margins as a fraction of `notional_value`.
+- `underlyings` are NSE symbols as of the date. Contracts expiring on the date appear only under `START_OF_DAY`.
+
+---
+
+#### `positions_from_ukeys(date, positions, basis=MarginBasis.END_OF_DAY)`
+
+The contract form of ukey positions - what the other methods resolve ukeys to. Useful for checking positions before computing margins. Raises an error if a ukey is not a futures or options contract listed on the date.
+
+```python
+om.positions_from_ukeys(date=date, positions=positions)
+# returns pd.DataFrame -> ["msymbol_ukey", "underlying_exchange_symbol", "underlying_msymbol_ukey", "instrument_type",
+#                          "expiration_date", "option_type", "strike_price", "lot_size", "quantity"]
+#    msymbol_ukey underlying_exchange_symbol instrument_type expiration_date option_type  strike_price  lot_size  quantity
+# 0     1436792.0                      NIFTY             OPT        20261229          PE       25000.0      65.0       -65
+# 1     1893095.0                      NIFTY             OPT        20261229          CE       26200.0      65.0       -65
+```
 
 ---
 
 ## UserData
 
-Read datasets uploaded through the Alpha Machine (**Upload Dataset**). Datasets belong to an organisation — the domain of the username (`name@company.com` → `company.com`) — so you can read any dataset uploaded by anyone in your organisation, and only those. 
+Read datasets uploaded through the Alpha Machine (**Upload Dataset**). Datasets belong to an organisation - the domain of the username (`name@company.com` → `company.com`) - so you can read any dataset uploaded by anyone in your organisation, and only those.
 
 ```python
-from mtech import UserData
-from mtech import DateTime
-from mtech import Region
+from mtech import UserData, DateTime
 
 ud = UserData()               # defaults to Region("IN")
-# ud = UserData(Region("IN"))
 ```
-
-### Constructor
-
-| Parameter    | Type       | Default         | Description             |
-| ------------ | ---------- | --------------- | ----------------------- |
-| `region`   | `Region` | `Region("IN")` | Region of the datasets  |
-| `base_url` | `str`    | `None`         | Override the API URL    |
 
 ### Methods
 
-| Method                                          | Parameters                                    | Returns          | Description                                    |
-| ----------------------------------------------- | --------------------------------------------- | ---------------- | ---------------------------------------------- |
-| `get_user_uploaded_data(dataset_name, date)`  | `dataset_name: str`, `date: DateTime`     | `pd.DataFrame` | Rows of the uploaded dataset dated `date`    |
+#### `get_user_uploaded_data(dataset_name, date)`
+
+The rows of the uploaded dataset dated `date`.
 
 ```python
 df = ud.get_user_uploaded_data("my_signals", DateTime("20240628"))
 # returns pd.DataFrame with the dataset's columns; the date column is a YYYYMMDD string
 ```
 
-### Usage Notes
-
 - Returns only the rows for that one day; the result is empty if the dataset has no rows on `date`.
 - While a new upload is In Progress, the dataset returns its data as of the last completed upload.
+- Works only inside the code editor, which identifies the user.
 
 ---
 
-## Constants & Columns
+## Constants &amp; Columns
 
-Two pre-instantiated objects expose defined constants and standard column names as attributes.
+Two pre-loaded objects expose named constants and standard column names as attributes.
 
 ```python
 from mtech import constants as cns
 from mtech import columns as col
 
-print(cns.IST_TZ)  # "Asia/Kolkata"
-print(col.UKEY)    # "ukey"
-print(col.DATE)    # "date"
+cns.COMMON_STOCK              # "Common Stock"   - financial_type_name of stocks
+cns.INDEX                     # "Index"
+cns.CASH_MSYMBOL_UKEY         # -1               - the ukey used for cash in portfolios
+cns.GLOBAL_DATA_START_DATE    # "20100104"       - first date with data
+cns.UNKNOWN                   # "Unknown"
+
+col.MSYMBOL_UKEY              # "msymbol_ukey"
+col.DATETIME                  # "datetime"
+col.CLOSE_PRICE               # "close_price"
+col.WEIGHT                    # "weight"
+col.TOTAL_MARGIN              # "total_margin" (the OptionsMargin outputs have constants too)
 ```
 
-These are loaded automatically on import.
+Use the constants instead of typing column names, e.g. `df[col.CLOSE_PRICE]`. `dir(col)` lists them all.
 
 ---
 
 ## Enums
 
-Enum types are used as typed parameters across several classes. Import them from `mtech.enums`:
+Enums are the typed values for parameters. Import them from `mtech.enums`:
 
 ```python
-from mtech.enums import VOLUME_TYPE
-from mtech.enums import FinancialReportType
-from mtech.enums import FinancialReportPeriod
-from mtech.enums import FinancialReportMetric
-from mtech.enums import FinancialType
-from mtech.enums import UniverseType
-from mtech.enums import FuturesTerm
-from mtech.enums import OptionType
+from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType, MarginBasis
 ```
-
-### `VOLUME_TYPE`
-
-Used in `MarketData` volume methods.
-
-| Value                                 | Description                                    |
-| ------------------------------------- | ---------------------------------------------- |
-| `VOLUME_TYPE.MULTI_EXCHANGE_VOLUME` | Combined volume across all exchanges (default) |
-| `VOLUME_TYPE.EXCHANGE_VOLUME`       | Volume on the primary exchange only            |
-
----
-
-### `FinancialReportType`
-
-Used in `CorporateData` financial statement methods.
-
-| Value                                    | Description             |
-| ---------------------------------------- | ----------------------- |
-| `FinancialReportType.INCOME_STATEMENT` | Profit & Loss statement |
-| `FinancialReportType.BALANCE_SHEET`    | Balance sheet           |
-| `FinancialReportType.CASH_FLOW`        | Cash flow statement     |
-
----
-
-### `FinancialReportPeriod`
-
-Used in `CorporateData` financial statement methods.
-
-| Value                               | Description      |
-| ----------------------------------- | ---------------- |
-| `FinancialReportPeriod.QUARTERLY` | Quarterly report |
-| `FinancialReportPeriod.ANNUAL`    | Annual report    |
-
----
-
-### `FinancialReportMetric`
-
-Used in `CorporateData` financial statement methods.
-
----
-
-### `OptionType`
-
-Used in `MarketData` options methods.
-
----
-
-### `FinancialType`
-
-Used in `SecurityInfo` methods to filter by instrument type.
-
-| Value                 | Description           |
-| --------------------- | --------------------- |
-| `FinancialType.EQ`  | Equity / common stock |
-| `FinancialType.FUT` | Futures contract      |
-| `FinancialType.OPT` | Options contract      |
-
----
 
 ### `UniverseType`
 
-Used in `Universe.get_universe()` and as the `ref_univ` argument of `UniverseBucketing` methods. `UniverseType.RM_STANDARD` is the risk-model standard universe used by the `UniverseBucketing` standard categories.
+Used by `Universe.get_universe` / `get_ukeys` and as `ref_univ` in `UniverseBucketing`.
 
-### 'ReturnType'
+| Value | Universe |
+| --- | --- |
+| `NIFTY`, `NIFTYJR`, `NIFTY100`, `NIFTY200`, `NIFTY500`, `NIFTY750`, `NIFTY1000` | NIFTY 50, NIFTY Next 50, NIFTY 100 / 200 / 500 / 750 / 1000 |
+| `NIFTYMIDCAP150`, `NIFTYSMALLCAP250`, `NIFTYLARGEMIDCAP250`, `NIFTYMICROCAP250` | NIFTY size indices |
+| `NIFTY250_750`, `NIFTY750_EXTOP100` | NIFTY 750 ranks 251–750; NIFTY 750 without the top 100 |
+| `SENSEX`, `BSE500`, `BSE500_EXTOP100` | BSE indices |
+| `FNO` | Stocks with listed futures and options |
+| `FULL`, `COVERAGE`, `COVERAGE_W_INDICES`, `ESTIMATION`, `RM_STANDARD` | Risk-model universes - see [Universe](#universe); `RM_STANDARD` is the comparison universe of the `UniverseBucketing` standard categories |
 
-Used in 'Returns' methods to get total or residual returns.
+`Universe(region).get_universe_map()` gives the display name of each.
 
-| Value                   | Description      |
-| ----------------------- | ---------------- |
-| `ReturnType.TOTAL`    | Total Returns    |
-| `ReturnType.RESIDUAL` | Residual Returns |
+### `VOLUME_TYPE`
+
+| Value                                 | Description                                    |
+| ------------------------------------- | ---------------------------------------------- |
+| `VOLUME_TYPE.MULTI_EXCHANGE_VOLUME` | NSE + BSE (default)                            |
+| `VOLUME_TYPE.EXCHANGE_VOLUME`       | Primary exchange (NSE) only                    |
+| `VOLUME_TYPE.MULTI_INSTRUMENT_VOLUME` | Not supported yet                             |
+
+### `FuturesTerm`
+
+`NEAR_MONTH`, `NEXT_MONTH`, `FAR_MONTH` - futures contracts ranked by expiry (`MarketData.get_futures_price` / `get_futures_returns`).
+
+### `OptionType`
+
+`CALL` (`"CE"`), `PUT` (`"PE"`) - `MarketData` options methods.
+
+### `MarginBasis`
+
+`END_OF_DAY`, `START_OF_DAY` - see [OptionsMargin](#basis).
+
+### `FinancialReportType` / `FinancialReportPeriod`
+
+| Enum | Values |
+| --- | --- |
+| `FinancialReportType` | `INCOME_STATEMENT`, `BALANCE_SHEET`, `CASH_FLOW` |
+| `FinancialReportPeriod` | `QUARTERLY`, `ANNUAL` (also `TTM`, `QUARTERLY_ANNUALIZED`; the `CorporateData` methods answer these with a 400 "not supported" error - for TTM, sum the last four quarters from `get_financial_statement_raw_metric_for_periods`) |
+
+### `FinancialReportMetric` / `FinancialReportRawMetric`
+
+`FinancialReportMetric` (for `get_financial_statement_metric_as_on_date`) is the cleaned metric, derived from reported items where needed; `FinancialReportRawMetric` (for `get_financial_statement_raw_metric_for_periods`) is the item as reported.
+
+| Group | `FinancialReportMetric` values |
+| --- | --- |
+| Income statement | `TOTAL_REVENUE`, `COST_OF_GOODS_SOLD`, `GROSS_PROFIT`, `OPERATING_INCOME`, `PROFIT_FROM_OPERATIONS`, `EBIT`, `INTEREST`, `DEPRECIATION_AMORTIZATION`, `PROFIT_BEFORE_TAX`, `PROFIT_AFTER_TAX`, `NET_INCOME`, `NET_INCOME_ATTRIBUTABLE_TO_COMMON_SHARES`, `EXCEPTIONAL_ITEMS`, `EXTRAORDINARY_ITEMS`, `ASSOCIATE_PROFIT_AFTER_TAX`, `INCOME_FROM_DISCONTINUED_OPERATIONS`, `MINORITY_INTEREST`, `FOREIGN_EXCHANGE_EFFECTS` |
+| Per share | `EPS_BASIC`, `EPS_DILUTED`, `DIVIDEND_PER_SHARE`, `SHS_OUTSTANDING` |
+| Balance sheet | `TOTAL_ASSETS`, `CURRENT_ASSETS`, `CASH_AND_CASH_EQUIVALENTS`, `BANK_BALANCES_OTHER_THAN_CASH`, `CURRENT_INVESTMENTS`, `NON_CURRENT_INVESTMENTS`, `INVESTMENTS_LONG_TERM`, `TOTAL_LIABILITIES`, `CURRENT_LIABILITIES`, `TRADE_PAYABLES`, `OTHER_CURRENT_LIABILITIES`, `CURRENT_TAX_LIABILITIES_SHORT_TERM`, `PROVISIONS`, `LEASE_LIABILITIES_CURRENT`, `LEASE_LIABILITIES_NONCURRENT`, `SHORT_TERM_DEBT`, `LONG_TERM_DEBT`, `TOTAL_DEBT`, `TOTAL_EQUITY`, `STOCKHOLDER_EQUITY`, `STOCKHOLDER_EQUITY_ATTRIBUTABLE_TO_COMMON_SHARES`, `PREFERRED_EQUITY`, `EQUITY_CAPITAL`, `RESERVES`, `DEBT_TO_EQUITY`, `ENTERPRISE_VALUE` |
+| Cash flow | `CASH_FROM_OPERATIONS`, `CASH_FROM_INVESTING`, `CASH_FROM_FINANCING`, `NET_CASH_FLOW`, `CAPITAL_EXPENDITURE`, `FREE_CASH_FLOW`, `DIVIDENDS_PAID`, `PREFERRED_DIVIDEND`, `SHARE_ISSUANCES`, `SHARE_REPURCHASES`, `NET_BUYBACKS_ISSUANCES` |
+
+`FinancialReportRawMetric` has mostly the same names, plus `ISSUED_SHARE_CAPITAL`, `RETAINED_EARNINGS`, `TREASURY_STOCK`, `EPS` and `NET_INCOME_ATTRIBUTATABLE_TO_COMMON_SHARES`.
+
+### `ReturnType` / `ForwardReturnHorizon` / `PortfolioWeights`
+
+| Enum | Values |
+| --- | --- |
+| `ReturnType` | `TOTAL`, `RESIDUAL` |
+| `ForwardReturnHorizon` | `FWD_1D`, `FWD_1D_2D`, `FWD_2D_3D`, `FWD_3D_5D`, `FWD_5D_21D`, `FWD_21D_63D`, `FWD_63D_126D`, `FWD_126D_252D`, `FWD_1D_21D`, `FWD_1D_63D`, `FWD_1D_126D`, `FWD_1D_252D` - see [Returns](#returns) |
+| `PortfolioWeights` | `EQUAL`, `MARKET_CAP` (for `category_cumulative_returns`) |
+
+### Mutual fund enums
+
+| Enum | Values |
+| --- | --- |
+| `MFPlanType` | `DIRECT`, `REGULAR`, `INSTITUTIONAL`, `UNKNOWN` |
+| `MFOptionType` | `GROWTH`, and the IDCW (dividend) options `IDCW_D` daily, `IDCW_W` weekly, `IDCW_FN` fortnightly, `IDCW_M` monthly, `IDCW_Q` quarterly, `IDCW_HY` half-yearly, `IDCW_A` annual, `IDCW_F` flexible, `IDCW_U` miscellaneous; `UNKNOWN` |
+| `MFDistributionType` | `PAYOUT`, `REINVEST`, `NOT_APPLICABLE` (growth options), `UNKNOWN` |
