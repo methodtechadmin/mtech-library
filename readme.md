@@ -111,13 +111,14 @@ reliance = int(sec.loc[sec[col.EXCHANGE_SYMBOL] == "RELIANCE", col.MSYMBOL_UKEY]
 
 These hold across the whole library.
 
-- **Dates in.** Every date argument is a `DateTime` (e.g. `DateTime("20240628")`); lists of dates are `List[DateTime]`. Data starts on `cns.GLOBAL_DATA_START_DATE` (`"20100104"`); an earlier date raises a `ValueError`.
+- **Dates in.** Every date argument is a `DateTime` (e.g. `DateTime("20240628")`); lists of dates are `List[DateTime]`. Data starts on `cns.GLOBAL_DATA_START_DATE` (`"20100104"`); an earlier date raises a `ValueError`. The exception is `OptionsMargin`, which works from 1 Jan 2008 (NSE's SPAN file archive).
 - **Dates out.** Date columns come back as `YYYYMMDD` strings (e.g. `"20240628"`). Use `DateTime(value)` to turn one back into a `DateTime`.
 - **ukeys out.** `msymbol_ukey` columns (and the list from `Universe.get_ukeys`) can come back as floats (`47253.0`). They are accepted as input as they are; cast with `.astype(int)` / `int(x)` if you need integers, e.g. to merge with another table.
 - **Enums out.** Enum values in results are strings such as `"MFPlanType.DIRECT"` or `"DividendType.ANNUAL"`.
 - **Column names.** Results use the plain names shown in this guide (`"msymbol_ukey"`, `"close_price"`, ...). Each also exists as a constant in `columns` (`col.MSYMBOL_UKEY == "msymbol_ukey"`), so `df[col.CLOSE_PRICE]` and `df["close_price"]` are the same.
 - **DataFrame inputs** (positions, weights, scores) are sent as records; your DataFrame is not modified.
-- **Errors.** A request the API rejects as invalid raises a `ValueError`; an error while computing raises a `RuntimeError` whose message starts `API Error (...)` and names the error type and message.
+- **Errors.** An invalid input (a date before the data starts, a column missing, a contract or symbol that does not exist on the date, ...) raises a `ValueError` with the reason; an error while computing raises a `RuntimeError` whose message starts `API Error (...)` and names the error type and message.
+- **Missing values.** Missing values come back as `None` / `NaN` - e.g. `option_type` and `strike_price` of a future - not as the strings `"None"` / `"nan"`.
 - **Region.** The data is for India (`Region("IN")`), which is the default wherever a region is accepted.
 
 ---
@@ -2048,7 +2049,7 @@ positions_by_contract = pd.DataFrame({
 })
 ```
 
-Both forms give the same results. Use one form per call: in `incremental_margin`, `positions` and `trades` must be in the same form. Positions in contracts that have expired by the date are left out; positions in the same contract are netted. The examples below use the ukey form.
+Both forms give the same results. Use one form per call: in `incremental_margin`, `positions` and `trades` must be in the same form (mixing them raises a `ValueError`). Positions in contracts that have expired by the date are left out - in either form; a ukey or contract that is not listed on the date for any other reason raises a `ValueError`. Positions in the same contract are netted. Empty positions are a portfolio with no margin (a `TOTAL` row of zeros). The examples below use the ukey form.
 
 ### Basis
 
@@ -2120,12 +2121,12 @@ How the margin changes if `trades` are added to `positions`: `portfolio_margin(p
 trades = pd.DataFrame({"msymbol_ukey": [1866135], "quantity": [65]})   # buy 1 lot of NIFTY Dec-2026 futures
 df = om.incremental_margin(date=date, positions=positions, trades=trades)
 # returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "incremental_margin",
-#                          <each portfolio_margin column>_after, <each portfolio_margin column>_before]
+#                          <each margin column>_after, <each margin column>_before]   (every portfolio_margin column except worst_scenario)
 #    datetime underlying_exchange_symbol  incremental_margin  total_margin_after  total_margin_before
 # 0  20261127                      NIFTY       174582.591587       340569.062975        165986.471389
 ```
 
-`incremental_margin` is the change in `total_margin`.
+`incremental_margin` is the change in `total_margin`. `worst_scenario` is left out (a scenario number has no meaningful change); call `portfolio_margin` for it.
 
 ---
 
@@ -2177,7 +2178,7 @@ A margin sheet: the margin of one unit of every listed futures and options contr
 sheet = om.contract_margin(date=date, underlyings=["NIFTY"])
 # returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "instrument_type", "expiration_date", "option_type", "strike_price",
 #                          "close_price", "underlying_price", "delta", "volatility", "is_index", "is_deep_otm", "notional_value",
-#                          "long_margin", "short_margin", "long_margin_pct", "short_margin_pct"]
+#                          "in_bhavcopy", "long_margin", "short_margin", "long_margin_pct", "short_margin_pct"]
 #   instrument_type expiration_date option_type  strike_price  close_price  long_margin  short_margin  short_margin_pct
 # 0             FUT        20261229        None           NaN      25699.3  2919.756020   2899.425941          0.112821
 ```
@@ -2185,13 +2186,14 @@ sheet = om.contract_margin(date=date, underlyings=["NIFTY"])
 - Margins are for **one unit**: multiply by the lot size for one lot.
 - A long option's `long_margin` is its SPAN risk, which is covered by paying the premium (`close_price`) in full; the collateral a long option needs beyond its premium is `max(long_margin - close_price, 0)`, usually 0.
 - `long_margin_pct` / `short_margin_pct` are the margins as a fraction of `notional_value`.
-- `underlyings` are NSE symbols as of the date. Contracts expiring on the date appear only under `START_OF_DAY`.
+- `underlyings` are NSE symbols as of the date; one not in the date's SPAN file raises a `ValueError`. Contracts expiring on the date appear only under `START_OF_DAY`.
+- The sheet has every contract in NSE Clearing's SPAN file. That file also carries risk parameters for expiries that do not trade on NSE: for most stocks a second set of futures and options (weekly expiries until Aug 2025; a Thursday monthly set alongside the Tuesday ones from Sep 2025), and far long dated index options. `in_bhavcopy` tells them apart: `True` if NSE's F&O bhavcopy of the date has a contract of the underlying with that expiry (some contract of it traded or has open interest). Filter on `sheet[sheet["in_bhavcopy"]]` for the expiries traded on NSE; ukey positions always map to those.
 
 ---
 
 #### `positions_from_ukeys(date, positions, basis=MarginBasis.END_OF_DAY)`
 
-The contract form of ukey positions - what the other methods resolve ukeys to. Useful for checking positions before computing margins. Raises an error if a ukey is not a futures or options contract listed on the date.
+The contract form of ukey positions - what the other methods resolve ukeys to. Useful for checking positions before computing margins. Positions in contracts that expired before the date are left out; any other ukey that is not a futures or options contract listed on the date raises a `ValueError`.
 
 ```python
 om.positions_from_ukeys(date=date, positions=positions)
