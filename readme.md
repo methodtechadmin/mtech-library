@@ -2062,6 +2062,8 @@ Every method takes `basis`:
 
 The plain strings `"end_of_day"` / `"start_of_day"` work too.
 
+A date that is not a trading day (a weekend or exchange holiday), or a date after today, raises a `ValueError` at once; `margin_history` leaves such dates out instead. Under `START_OF_DAY`, today works (it uses the previous trading day's files).
+
 ### Methods
 
 #### `portfolio_margin(date, positions, basis=MarginBasis.END_OF_DAY)`
