@@ -1931,14 +1931,87 @@ date = DateTime("20261127")
 
 ### How the margin is computed
 
-For each underlying (NIFTY, RELIANCE, ...) SPAN nets every futures and options position on it; there are no offsets between different underlyings.
+`OptionsMargin` reproduces NSE Clearing's margin on a portfolio of equity derivatives: **SPAN margin + exposure (extreme loss) margin**. The SPAN part uses NSE Clearing's own end-of-day SPAN risk-parameter file for the date (`nsccl.YYYYMMDD.s.spn`, archived from 1 Jan 2008); the exposure part applies the exchange's exposure margin rules of the time, with NSE Clearing's daily exposure margin file (`ael_DDMMYYYY.csv`, archived from 14 Jun 2019) for the stock rates.
 
-1. **Scan risk.** Each contract's loss is evaluated under 16 scenarios of the underlying's price (moves of up to its price scan range, and two extreme moves of twice it, counted at 35%) and volatility (up / down). The scan risk is the portfolio's largest scenario loss.
-2. **Calendar spread charge.** Scan risk treats all expiries as moving together; this charge adds back the risk of expiries moving apart for positions spread across expiries.
-3. **Short option minimum.** A floor per short option (only before 2016).
-4. **SPAN margin** = `max(scan risk + calendar spread charge, short option minimum)`.
-5. **Exposure margin.** An extra percentage of the notional value of futures and short options; on an index option's expiry day, short positions in the expiring options pay an additional expiry-day margin.
-6. **Total margin** = SPAN margin + exposure margin - the exchange's initial margin. Option premiums count as collateral: long options add their value, short options are a liability, so the collateral actually needed is `total_margin - net_option_value`.
+#### 1. Netting
+
+All positions on one underlying are netted together, futures and options and every expiry (SPAN's *combined commodity*; NIFTY and MINIFTY formed one until 2014). There are **no offsets between different underlyings** (NSE's files define none), so a portfolio's margin is the sum of its underlyings' margins. Positions in the same contract are netted first, and contracts that have expired by the margin's point in time are left out (see [Basis](#basis)). The whole portfolio is margined as one client.
+
+#### 2. Scan risk
+
+NSE publishes, for every contract, a **risk array**: the loss of a long position in one unit under 16 scenarios of the underlying's price and volatility. Price moves are fractions of the series' *price scan range*, volatility moves are up or down by its *volatility scan range*:
+
+| Scenario | Price move (× price scan range) | Volatility | Loss counted |
+| -------- | ------------------------------- | ---------- | ------------ |
+| 1, 2     | 0                               | up, down   | 100%         |
+| 3, 4     | +1/3                            | up, down   | 100%         |
+| 5, 6     | −1/3                            | up, down   | 100%         |
+| 7, 8     | +2/3                            | up, down   | 100%         |
+| 9, 10    | −2/3                            | up, down   | 100%         |
+| 11, 12   | +1                              | up, down   | 100%         |
+| 13, 14   | −1                              | up, down   | 100%         |
+| 15       | +2 (extreme)                    | unchanged  | 35%          |
+| 16       | −2 (extreme)                    | unchanged  | 35%          |
+
+A position's loss in a scenario is `quantity × risk array value`; the underlying's **scan risk** is its largest total scenario loss (0 if no scenario loses). `scenario_pnl` returns these 16 P&Ls.
+
+The scan ranges are set by NSE Clearing (they are in the file). For reference, from 1 Jun 2020: price scan range 6σ scaled by √2, at least 9.3% of the underlying for index derivatives (17.7% for index options with more than 9 months to expiry) and 14.2% for stocks (further × √3 if the stock's impact cost is above 1%); volatility scan range 25% of the annualised volatility, at least 4% (index) / 10% (stocks). Before that: 3σ (index, at least 5%; long dated options 12.5%) and 3.5σ (stocks, at least 7.5%), scaled by √2 from 21 Jan 2019.
+
+#### 3. Calendar spread charge
+
+Scan risk moves every expiry of an underlying together, so a long in one expiry and a short in another largely offset. The calendar (intra-commodity) spread charge adds back the risk of the expiries moving apart:
+
+- Each expiry's **net delta** = Σ quantity × composite delta (SPAN's delta averaged over its scenarios; 1 for futures) over the underlying's futures and options in that expiry.
+- NSE's file lists the spreads that may form, in priority order, each with a leg ratio per expiry and a charge per spread (from 1 Jun 2020: 1.75% of the far month contract for index derivatives, 2.2% for stocks). Going down that list, a spread forms between two expiries whose net deltas have opposite signs: `number of spreads = min(|delta A| / ratio A, |delta B| / ratio B)`, charged at the spread's rate, and the deltas used are taken off both expiries before the next spread.
+- The files before 2011 define spreads between *tiers* (ranges of expiries) instead of single expiries; a tier spread with itself pairs the tier's long deltas against its short deltas.
+
+#### 4. Short option minimum
+
+A floor of `rate × number of short option units` (gross) per underlying, at the file's rate - positive for many underlyings before 2016, 0 from mid 2016, abolished by the 2020 framework.
+
+#### 5. SPAN margin
+
+`span_margin = max(scan risk + calendar spread charge, short option minimum)`
+
+#### 6. Exposure (extreme loss) margin
+
+A percentage of the notional value, on top of SPAN, on **futures (long and short) and short options**; long options pay none. Notional value: futures at their price × |quantity|; options at the underlying's price × |quantity| (the price in the day's SPAN file - the previous close the rules refer to).
+
+| Period                  | Index futures | Short index options | Stock futures and short stock options |
+| ----------------------- | ------------- | ------------------- | ------------------------------------- |
+| Until 20 Jan 2019       | 3%            | 3%; 5% if more than 9 months to expiry | higher of 5% and 1.5σ |
+| 21 Jan 2019 – 31 May 2020 | 3% × √2 = 4.24% | 3% × √2; 5% if more than 9 months to expiry | (higher of 5% and 1.5σ) × √2 - from 14 Jun 2019 NSE's daily file (7.07% for most stocks) |
+| From 1 Jun 2020         | 2%            | 2%; 3% if deep out of the money; 5% if more than 9 months to expiry (the largest that applies) | NSE's daily file: 3.5% for most stocks; short options deep out of the money: the file's OTM rate (5.25%) |
+
+- **σ** is the standard deviation of the stock's daily log returns over the 6 months to the previous month end (computed monthly, as NSE did).
+- **√2**: SEBI raised the margin period of risk to 2 days (circular SEBI/HO/MRD/DRMNP/CIR/P/2018/155); NSE scaled the initial and exposure margins up by √2 from 21 Jan 2019. The 2020 framework's rates have it built in.
+- **Deep out of the money**: strike more than 10% (index) / 30% (stocks) out of the money from the underlying's previous close - calls above, puts below.
+- **NSE's daily file** gives each stock's total rate: the normal rate plus any *additional* exposure margin NSE imposes on the stock (e.g. 7% for a stock under a 3.5% addition). Index derivatives are not in it.
+- **Futures calendar spreads**: a long and a short futures position in different expiries of an underlying pay exposure margin on **one third of the far month leg's value** only (none on the near leg); positions are paired in expiry order, nearest first.
+
+#### 7. Expiry day rules
+
+These apply under `MarginBasis.START_OF_DAY` to contracts expiring on the date (under `END_OF_DAY` they are already settled):
+
+- **Additional 2% exposure margin** on short index options expiring on the day, on the notional (from 20 Nov 2024; SEBI/HO/MRD/TPD-1/P/CIR/2024/132).
+- **No calendar spread benefit** for derivatives expiring on the day - index from 1 Feb 2025, single stocks from 5 May 2026: the expiring contracts get their own scan risk (added to that of the rest) and form no calendar spreads.
+
+#### 8. Total margin and collateral
+
+- `total_margin = span_margin + exposure_margin` - the exchange's initial margin.
+- Option premiums: a buyer pays the premium in full; NSE counts the **net option value** (long option value − short option value, at the file's prices) towards the collateral. So the collateral needed beyond the option positions is `collateral_required = total_margin − net_option_value` (negative when the long options are worth more than the margin).
+
+#### Not covered
+
+The physical delivery margins on stock derivatives near expiry; intraday SPAN files (margins use the end-of-day files); additional surveillance margins (e.g. the minimum margins on highly volatile stocks); concentration margins on long dated index options; client/member level netting (the whole portfolio is one client); the margin on consolidated crystallised obligations other than the long option premium.
+
+#### Sources
+
+[NSE Clearing circular 072/2020 - margin framework from 1 Jun 2020](https://archives.nseindia.com/content/circulars/CMPT44391.pdf) · [NSE Clearing consolidated circular 001/2020 (item 10 - margins before Jun 2020)](https://archives.nseindia.com/content/circulars/CMPT43079.zip) · [SEBI circular SEBI/HO/MRD/DRMNP/CIR/P/2018/155 - margin period of risk](https://www.sebi.gov.in/legal/circulars/dec-2018/review-of-risk-management-framework-for-equity-derivatives-segment_41441.html) · [NSE - equity derivatives margins](https://www.nseindia.com/static/products-services/equity-derivatives-margins)
+
+#### Accuracy
+
+Checked against independent references (Dec 2026): the parameters the engine loads match NSE's raw SPAN files exactly (2010, 2015, 2020, 2026); NSE's risk arrays reprice with Black-Scholes under the scenario table above; and an independent implementation of these rules, written from the circulars, gives the same margin to 1e-7 on 600 random portfolios (2020, 2024, 2026).
 
 ### Positions
 
