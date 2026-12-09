@@ -1,6 +1,6 @@
 # mtech Library
 
-Python client for Method Tech's data and analytics: market data (prices, volumes, returns, futures, options, deals), corporate actions, company financials and shareholding, security reference data, universes and bucketing, return analytics, the INEC1 risk model, statistical helpers, mutual fund data, F&O exchange margins, and your organisation's uploaded datasets.
+Python client for Method Tech's data and analytics: market data (prices, volumes, returns, futures, options, deals), corporate actions, company financials and shareholding, security reference data, universes and bucketing, return analytics, the INEC1 risk model, statistical helpers, mutual fund data, options analytics (implied volatility, greeks, volatility metrics), F&O exchange margins, and your organisation's uploaded datasets.
 
 Every call is sent to the Method Tech API and comes back as a pandas DataFrame (or a plain Python value where noted), so nothing has to be computed or downloaded locally.
 
@@ -25,6 +25,7 @@ Every call is sent to the Method Tech API and comes back as a pandas DataFrame (
 - [RiskDecomposition](#riskdecomposition)
 - [StatHelpers](#stathelpers)
 - [MFData](#mfdata)
+- [OptionsData](#optionsdata)
 - [OptionsMargin](#optionsmargin)
 - [UserData](#userdata)
 - [Constants &amp; Columns](#constants--columns)
@@ -42,7 +43,7 @@ from mtech import (
     Universe, UniverseBucketing,
     MarketData, CorporateActions, CorporateData, SecurityInfo,
     Returns, RiskDecomposition, StatHelpers,
-    MFData, OptionsMargin, UserData,
+    MFData, OptionsData, OptionsMargin, UserData,
 )
 from mtech import constants as cns
 from mtech import columns as col
@@ -68,6 +69,7 @@ from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType, Marg
 | `RiskDecomposition` | INEC1 risk model data and portfolio risk: exposures, volatility, variance attribution, P&L, event sensitivity |
 | `StatHelpers`       | Winsorization, standardization, correlation and regression helpers                                  |
 | `MFData`            | Mutual fund schemes, NAVs, returns, benchmarks, holdings, AUM, expense ratios and trades              |
+| `OptionsData`       | NSE options analytics: implied volatility, greeks, forwards, chains, smiles, volatility metrics, IV rank, portfolio greeks |
 | `OptionsMargin`     | NSE F&O exchange margins (SPAN + exposure) for portfolios of futures and options                     |
 | `UserData`          | Datasets uploaded by your organisation in the Alpha Machine                                          |
 | `constants`         | Named constants (e.g. `cns.COMMON_STOCK`)                                                            |
@@ -111,7 +113,7 @@ reliance = int(sec.loc[sec[col.EXCHANGE_SYMBOL] == "RELIANCE", col.MSYMBOL_UKEY]
 
 These hold across the whole library.
 
-- **Dates in.** Every date argument is a `DateTime` (e.g. `DateTime("20240628")`); lists of dates are `List[DateTime]`. Data starts on `cns.GLOBAL_DATA_START_DATE` (`"20100104"`); an earlier date raises a `ValueError`. The exception is `OptionsMargin`, which works from 1 Jan 2008 (NSE's SPAN file archive).
+- **Dates in.** Every date argument is a `DateTime` (e.g. `DateTime("20240628")`); lists of dates are `List[DateTime]`. Data starts on `cns.GLOBAL_DATA_START_DATE` (`"20100104"`); an earlier date raises a `ValueError`. The exceptions are `OptionsMargin`, which works from 1 Jan 2008 (NSE's SPAN file archive), and `OptionsData`, which starts on 1 Jan 2012.
 - **Dates out.** Date columns come back as `YYYYMMDD` strings (e.g. `"20240628"`). Use `DateTime(value)` to turn one back into a `DateTime`.
 - **ukeys out.** `msymbol_ukey` columns (and the list from `Universe.get_ukeys`) can come back as floats (`47253.0`). They are accepted as input as they are; cast with `.astype(int)` / `int(x)` if you need integers, e.g. to merge with another table.
 - **Enums out.** Enum values in results are strings such as `"MFPlanType.DIRECT"` or `"DividendType.ANNUAL"`.
@@ -1917,6 +1919,556 @@ trades = mf.get_trades(date_times=[month_end], fund_scheme_names=schemes)
 
 ---
 
+## OptionsData
+
+End-of-day analytics for every NSE equity option (index and stock options) from 1 Jan 2012: implied volatility, greeks, forwards, option chains, volatility smiles, per-expiry and per-underlying volatility metrics (ATM and delta volatilities, skew, a VIX-style model-free volatility, term structure, realized volatility, open interest, put-call ratios, max pain), the volatility rank, and the greeks of a portfolio of options positions.
+
+Use it to screen underlyings on implied volatility, skew or IV rank, to build volatility time series, to read an expiry's chain or smile on any past date, and to value and risk-manage options positions in a backtest, including positions in contracts that did not trade on a date.
+
+Everything is precomputed for every trading day, so calls are fast and return the same numbers every time.
+
+```python
+import pandas as pd
+from mtech import OptionsData, DateTime
+from mtech import columns as col
+from mtech.enums import OptionType
+
+od   = OptionsData()
+date = DateTime("20261127")
+```
+
+### Methods at a glance
+
+| Method | One row per | Use it for |
+| ------ | ----------- | ---------- |
+| [`get_interest_rate(date_times)`](#get_interest_ratedate_times) | date | The rate NSE Clearing prices options with |
+| [`get_forwards(date_times, underlyings=None)`](#get_forwardsdate_times-underlyingsnone) | date × underlying × expiry | Each expiry's forward price, time to expiry, discount factor, implied dividend yield |
+| [`get_contracts(date_times, underlyings=None, expiries=None, option_types=None)`](#get_contractsdate_times-underlyingsnone-expiriesnone-option_typesnone) | date × contract that traded | Implied volatility, greeks, probabilities, cash greeks per lot |
+| [`get_contract_analytics(date_times, ukeys)`](#get_contract_analyticsdate_times-ukeys) | date × contract (traded or not) | The same for given contracts, untraded ones priced on the smile |
+| [`get_option_chain(date, underlying, expiry)`](#get_option_chaindate-underlying-expiry) | strike | An expiry's calls and puts side by side |
+| [`get_smile(date, underlying, expiry)`](#get_smiledate-underlying-expiry) | strike on the smile | An expiry's volatility smile |
+| [`get_expiry_metrics(date_times, underlyings=None)`](#get_expiry_metricsdate_times-underlyingsnone) | date × underlying × expiry | ATM / delta volatilities, skew, model-free volatility, expected move, open interest, max pain |
+| [`get_underlying_metrics(date_times, underlyings=None)`](#get_underlying_metricsdate_times-underlyingsnone) | date × underlying | 30 / 60 / 90-day volatilities, VIX-style volatility, term structure, realized volatility |
+| [`get_volatility_rank(date_times, underlyings=None)`](#get_volatility_rankdate_times-underlyingsnone) | date × underlying | 30-day volatility's 1-year rank and percentile |
+| [`get_position_greeks(date, positions)`](#get_position_greeksdate-positions) | position | A portfolio's options positions' value and greeks |
+| [`get_portfolio_greeks(date, positions)`](#get_portfolio_greeksdate-positions) | underlying, plus a total | The same summed per underlying and for the portfolio |
+
+`MarketData.get_options_chain` gives the raw bhavcopy prices of options; `OptionsData` adds the analytics on top. `OptionsMargin` gives the exchange margin of the same positions.
+
+### Inputs
+
+- **Dates.** `date` is a `DateTime`, `date_times` a `List[DateTime]`. Data starts on **1 Jan 2012**. These raise a `ValueError` naming the bad dates:
+  - a date before 1 Jan 2012
+  - a date after today
+  - a weekend or exchange holiday, including inside a list (pass trading days, e.g. from `DateUtils`)
+  - today, before the day's data is in (it is added each evening, once NSE publishes its end-of-day files)
+- **Underlyings** are NSE symbols as of the date, e.g. `"NIFTY"`, `"BANKNIFTY"`, `"FINNIFTY"`, `"RELIANCE"`, `"M&M"`. A symbol NSE has since renamed is written as it was on the date. `None` means every underlying.
+- **Expiries** are a `DateTime`, a `"YYYYMMDD"` string or a `YYYYMMDD` integer. Get an underlying's expiries on a date from `get_forwards` (one row per expiry).
+- **Option types** are `"CE"` / `"PE"`, or `OptionType.CALL` / `OptionType.PUT`.
+- **Positions** (`get_position_greeks`, `get_portfolio_greeks`) are a DataFrame with `"msymbol_ukey"` and `"quantity"`. Quantity is in signed units of the underlying (lots × lot size; negative = short). Find a contract's ukey with `get_contracts`, which gives `exchange_symbol` (e.g. `"NIFTY29DEC2627000CE"`), `msymbol_ukey` and `lot_size`.
+
+### How it is computed
+
+All prices are end of day:
+
+- **Option and futures closes:** NSE's F&O bhavcopy.
+- **Underlying price:** NSE Clearing's end-of-day SPAN risk-parameter file (the same file `OptionsMargin` uses). For an index this is the index close; for a stock, its closing price.
+
+Time to expiry is calendar days to the expiry divided by 365 (as in NSE's SPAN file): from one day's close to the expiry day's close.
+
+#### 1. Interest rate
+
+NSE Clearing prices options at a rate it does not publish exactly. The SPAN file's rate field is rounded to the percent (e.g. 7%), while its option deltas are priced at the actual rate (e.g. 5.5%). The rate is recovered from those deltas:
+
+- NSE's delta is the Black-Scholes N(d1), so each call's delta, volatility, strike and time give a rate.
+- The rate used is the median over all calls with a delta between 0.2 and 0.8 and at least 7 days to expiry (about 25,000–29,000 contracts a day, recently), rounded to 0.01%.
+- If fewer than 20 calls give a rate, or their rates spread by more than 0.2% (10th to 90th percentile), the file's rate field is used (`interest_rate_source = "span_file"`).
+
+#### 2. Forward price
+
+Each expiry has one forward price: the market's price for the underlying at expiry. It carries dividends and the futures basis, so the options are priced consistently with futures. It is taken from the first of these that is available and plausible:
+
+| `forward_source` | Forward | Used when |
+| ---------------- | ------- | --------- |
+| `futures` | The close of the future of the same expiry | The future traded (monthly expiries of every underlying) |
+| `parity`  | Put-call parity: median of `K + (C − P) / DF` over the 3 strikes nearest the money with both options traded | No traded future (e.g. NIFTY weekly expiries, long-dated index options) |
+| `carry`   | `S × e^(rT)`, the underlying carried at the interest rate with no dividends | Neither of the above |
+
+A futures or parity forward is used only if it is within `max(3%, 10% × T)` of the carry forward (in log terms). Outside that, the price is likely stale or a bad print, and the next source is used.
+
+From the forward, `implied_carry = ln(F/S) / T` and `implied_dividend_yield = interest_rate − implied_carry`. Both are null for `carry` forwards.
+
+#### 3. Pricing model
+
+Generalised Black-Scholes (Black-Scholes-Merton with a cost of carry `b`) on the expiry's forward, with `b = ln(F/S) / T`:
+
+```
+d1 = (ln(S/K) + (b + σ²/2) T) / (σ √T),   d2 = d1 − σ √T
+call = S e^((b−r)T) N(d1) − K e^(−rT) N(d2)
+put  = K e^(−rT) N(−d2) − S e^((b−r)T) N(−d1)
+```
+
+This makes the model forward equal the market forward. The greeks are with respect to the underlying's price `S`: delta is the number of units of the stock or index that hedge one unit of the option. NSE's options are European, so this model is exact apart from the volatility.
+
+#### 4. Implied volatility
+
+Each traded option's `implied_volatility` is solved from its close. The solver works between 0.1% and 500% volatility, to a price error below 1e-10. A close that cannot give a volatility leaves `implied_volatility` null, with the reason in `iv_status`:
+
+| `iv_status` | Meaning |
+| ----------- | ------- |
+| `valid` | Solved |
+| `expiry_day` | The option expires on the date: no time left, its close is its settlement value |
+| `invalid_input` | A missing or zero price, strike, underlying price or forward |
+| `below_intrinsic` | The close is below the option's no-arbitrage minimum (its discounted intrinsic value against the forward). This is common for deep in-the-money options that last traded earlier in the day |
+| `above_upper_bound` | The close is above the no-arbitrage maximum (the discounted forward for a call, the discounted strike for a put) |
+| `below_min_volatility` / `above_max_volatility` | The close needs a volatility outside the solver's range |
+
+#### 5. Model volatility and the smile
+
+The greeks and theoretical price need a volatility for every contract, including those whose close is stale or did not solve. `model_volatility` is:
+
+| `volatility_source` | `model_volatility` |
+| ------------------- | ------------------ |
+| `implied` | The option's own implied volatility: it traded and its close solved |
+| `smile`   | The expiry's **smile** at the option's strike: the option did not trade on the date, or its close did not solve |
+| `none`    | The expiry has no smile; the option's greeks and theoretical price are null |
+
+An expiry's smile is made of its out-of-the-money options that meet all of these:
+
+- they traded on the date
+- they have a valid implied volatility
+- calls at or above the forward, puts below it
+- a close of at least ₹0.10 (two ticks; a close at the minimum tick says little about volatility)
+
+The smile is interpolated linearly in log-moneyness `ln(K/F)`, and held flat beyond its first and last strikes. A deep in-the-money call whose close is stale therefore gets the volatility of the out-of-the-money put at the same strike. That is the same volatility by put-call parity, and much better measured.
+
+#### 6. Greeks and their units
+
+| Greek | Meaning | Unit |
+| ----- | ------- | ---- |
+| `delta` | Change in price per ₹1 move in the underlying | per ₹1 of `S` |
+| `gamma` | Change in delta per ₹1 move | per ₹1 of `S` |
+| `vega` | Change in price for a 1 volatility point rise (0.01) | ₹ per vol point |
+| `theta` | Change in price as one calendar day passes | ₹ per day (negative = decay) |
+| `rho` | Change in price for a 1 percentage point rise in the rate, with the dividend yield fixed | ₹ per 1% |
+| `vanna` | Change in delta per vol point | per vol point |
+| `volga` | Change in vega per vol point | ₹ per vol point² |
+| `charm` | Change in delta per day | per day |
+| `veta` | Change in vega per day | ₹ per vol point per day |
+| `speed` | Change in gamma per ₹1 move | per ₹1² |
+| `zomma` | Change in gamma per vol point | per vol point |
+| `color` | Change in gamma per day | per day |
+| `dual_delta` | Change in price per ₹1 change in the strike | per ₹1 of `K` |
+| `dual_gamma` | Change in dual delta per ₹1 change in the strike (the discounted risk-neutral density at `K`) | per ₹1 of `K` |
+
+All are per **one unit** of the underlying, at `model_volatility`. Also given per contract:
+
+| Column | Meaning |
+| ------ | ------- |
+| `theoretical_price` | The model price at `model_volatility`; equals the close for a contract with `volatility_source = "implied"` |
+| `elasticity` | % change in the option price per 1% move in the underlying (`delta × S / price`) |
+| `probability_itm` | Risk-neutral probability of expiring in the money (`N(d2)` for a call, `N(−d2)` for a put) |
+| `probability_touch` | Risk-neutral probability of the underlying touching the strike before expiry |
+| `breakeven_price` | Strike + close (call), strike − close (put) |
+| `intrinsic_value`, `time_value` | Intrinsic value against the underlying's price, and close − intrinsic value |
+| `moneyness`, `log_moneyness` | `K / F` and `ln(K / F)` |
+| `standardized_moneyness` | `ln(K/F) / (σ √T)`: distance from the forward in standard deviations to expiry |
+
+**Cash greeks**, in ₹ for **one lot** in `get_contracts` and `get_contract_analytics`, and for the position in `get_position_greeks`:
+
+| Column | Formula | Meaning |
+| ------ | ------- | ------- |
+| `cash_delta` | `delta × S × quantity` | The value of the underlying the position moves like |
+| `cash_gamma` | `gamma × S² × 0.01 × quantity` | Change in `cash_delta` for a 1% move in the underlying |
+| `cash_vega` | `vega × quantity` | P&L for a 1 volatility point rise |
+| `cash_theta` | `theta × quantity` | P&L from one calendar day passing |
+
+#### 7. Expiry metrics
+
+Per underlying and expiry, from the smile in step 5:
+
+- **ATM volatility** (`atm_iv`): the smile at the forward (log-moneyness 0). If the smile does not span the forward, the nearest strike's volatility is used when it is within 2% of the forward.
+- **Delta volatilities** (`iv_25d_call`, `iv_25d_put`, `iv_10d_call`, `iv_10d_put`): the smile at a forward delta of ±0.25 and ±0.10 (call `N(d1)`, put `N(d1) − 1`). They are interpolated on the smile's own deltas and never extrapolated: null when the smile does not reach that delta.
+- **Risk reversal** = call − put volatility at the same delta (negative when puts are dearer, the usual equity skew). **Butterfly** = (call + put) / 2 − ATM: the smile's curvature.
+- **Model-free volatility** (`model_free_volatility`): the expiry's variance-swap volatility, using the CBOE VIX white paper's method, which NSE also uses for India VIX. It is computed on the out-of-the-money closes:
+  `σ² = (2/T) e^(rT) Σ (ΔK / K²) Q(K) − (1/T) (F/K₀ − 1)²`
+  `K₀` is the highest strike at or below the forward, and `Q` is the put close below it, the call close above it and their average at `K₀`.
+  - Bad prints are left out. These are closes that break no-arbitrage ordering: a call's price must fall as the strike rises, and a put's must rise. Each side keeps the run of correctly ordered prices with the most trades.
+  - It needs at least 6 strikes, with 2 on each side of the forward; otherwise it is null.
+- **Expected move** = `F × atm_iv × √T` (one standard deviation to expiry); `expected_move_pct` is the same as a fraction of the forward.
+- **ATM straddle** (`atm_straddle_price`) = call close + put close at the strike nearest the forward with both traded.
+- **Open interest and volume** by side, in units (`call_open_interest`, `put_open_interest`, `call_volume`, `put_volume`). Their ratios are `put_call_oi_ratio` and `put_call_volume_ratio`.
+- **Max pain** (`max_pain_strike`): the settlement strike at which option holders' total payout on the open interest would be smallest.
+- The smile metrics need at least 3 options on the smile (`num_smile_points`); otherwise they are null. On an expiry's last day only open interest, volume and max pain are given.
+
+#### 8. Underlying metrics
+
+Per underlying, over its expiries with at least 3 days left:
+
+- **Constant-maturity volatilities** (`atm_iv_30d`, `atm_iv_60d`, `atm_iv_90d`):
+  - ATM volatilities interpolated linearly in total variance (`σ² × days`) between the expiries either side of 30, 60 and 90 calendar days.
+  - Below the first expiry, that expiry's ATM volatility is used. Beyond the last expiry, the value is null: it is never extrapolated.
+- **30-day skew** (`risk_reversal_25d_30d`, `butterfly_25d_30d`): the expiries' 25-delta risk reversal and butterfly, interpolated linearly to 30 days.
+- **VIX-style volatility** (`model_free_volatility_30d`): India VIX's method applied to closing prices.
+  - It interpolates the model-free variance of the first two **monthly** expiries (those with a future) with at least 3 days left, linearly in total variance, to 30 days.
+  - **Accuracy:** NIFTY's value has been checked against NSE's India VIX on 3,678 trading days from 2012 to 2026 (NSE computes India VIX from bid/ask quotes, not closes). Correlation 0.9987; median difference 0.1 volatility points; 90% of days within 0.4 points and 99% within 1.5.
+- **Term structure slope** = `atm_iv_90d − atm_iv_30d` (positive = upward sloping, the usual shape; negative in stress).
+- **Realized volatility** (`realized_volatility_20d`, `realized_volatility_60d`):
+  - The standard deviation of the underlying's daily close-to-close returns over the last 20 / 60 trading days, annualised by √252.
+  - Returns are adjusted for splits, bonuses and other corporate actions. Null with fewer than 80% of the window's returns.
+- **IV − RV spread** (`iv_rv_spread`) = `atm_iv_30d − realized_volatility_20d`: the volatility risk premium.
+- Open interest and volume summed over all expiries, with their put-call ratios.
+
+#### 9. Volatility rank
+
+For each underlying and date, over the 252 trading days up to and including the date, using `atm_iv_30d`:
+
+- `iv_rank_1y = (today − min) / (max − min)`
+- `iv_percentile_1y` = the fraction of those days with a volatility at or below today's
+
+Only past values are used, so a backtest sees no future information. Both are null with fewer than 126 days of history (`num_observations`); dates in 2012 have shorter windows, since the data starts in 2012.
+
+#### 10. Data quality
+
+A value that cannot be computed is null, with the reason in a status column (`iv_status`, `volatility_source`, `forward_source`, `interest_rate_source`). It is never a number computed from a stale or arbitrage-violating price.
+
+Every day's data is checked when it is built:
+
+- implied volatilities lie in the solver's range, and only `valid` ones are set
+- re-pricing at the implied volatility returns the close
+- every modelled contract has a price and greeks, with the right signs (call delta ≥ 0, put delta ≤ 0, gamma and vega ≥ 0)
+- probabilities lie between 0 and 1, and there are no infinities
+- the day's SPAN file is that day's and not the previous day's
+
+The full history from 2012 has also been checked:
+
+- every contract in NSE's bhavcopy is present
+- the greeks match an independent implementation
+- NIFTY's VIX-style volatility tracks India VIX (see [step 8](#8-underlying-metrics))
+
+### Methods
+
+#### `get_interest_rate(date_times)`
+
+The interest rate NSE Clearing prices options with on each date. The same rate is used in all the analytics.
+
+```python
+df = od.get_interest_rate(date_times=[DateTime("20200312"), date])
+# returns pd.DataFrame -> ["datetime", "interest_rate", "interest_rate_source", "span_interest_rate", "num_observations"]
+#    datetime  interest_rate interest_rate_source  span_interest_rate  num_observations
+# 0  20200312         0.0573           span_delta                0.06           25292.0
+# 1  20261127         0.0550           span_delta                0.07           28964.0
+```
+
+| Column | Meaning |
+| ------ | ------- |
+| `interest_rate` | The rate, a decimal per annum, continuously compounded (0.055 = 5.5%) |
+| `interest_rate_source` | `"span_delta"` (recovered from the SPAN file's deltas) or `"span_file"` (the file's rate field); see `InterestRateSource` |
+| `span_interest_rate` | The SPAN file's rate field, rounded to the percent |
+| `num_observations` | Number of call options the rate was recovered from |
+
+---
+
+#### `get_forwards(date_times, underlyings=None)`
+
+Each expiry's forward price, time to expiry and discount factor on each date, for the given underlyings (all if `None`). It is also the way to list an underlying's expiries on a date.
+
+```python
+df = od.get_forwards(date_times=[date], underlyings=["NIFTY", "RELIANCE"])
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "expiration_date", "underlying_msymbol_ukey",
+#                          "days_to_expiry", "time_to_expiry", "interest_rate", "discount_factor", "underlying_price",
+#                          "has_futures", "futures_price", "parity_forward_price", "forward_price", "forward_source",
+#                          "implied_carry", "implied_dividend_yield"]
+#    datetime underlying_exchange_symbol expiration_date  days_to_expiry  underlying_price  has_futures  futures_price  parity_forward_price  forward_price forward_source  implied_dividend_yield
+# 0  20261127                      NIFTY        20261201             4.0          25607.20        False            NaN          25588.763101   25588.763101         parity                0.120723
+# 4  20261127                      NIFTY        20261229            32.0          25607.20         True        25699.3          25693.820274   25699.300000        futures                0.014049
+# 15 20261127                   RELIANCE        20261229            32.0           1382.59         True         1386.6           1386.684049    1386.600000        futures                0.021966
+```
+
+| Column | Meaning |
+| ------ | ------- |
+| `days_to_expiry`, `time_to_expiry` | Calendar days to expiry, and the same in years (days / 365) |
+| `discount_factor` | `e^(−r T)` |
+| `underlying_price` | The underlying's close (from the SPAN file) |
+| `has_futures` | Whether a future of this expiry is listed (monthly expiries); `futures_price` is its close, null if it did not trade |
+| `parity_forward_price` | The put-call parity forward, null if no strike had both options traded |
+| `forward_price`, `forward_source` | The forward used everywhere, and where it came from (`"futures"`, `"parity"` or `"carry"`; see `ForwardSource`) |
+| `implied_carry`, `implied_dividend_yield` | `ln(F/S) / T` and `interest_rate − implied_carry`. They are annualised, and null for `"carry"` forwards. On a short expiry they also carry the futures basis, so they can be noisy |
+
+---
+
+#### `get_contracts(date_times, underlyings=None, expiries=None, option_types=None)`
+
+Every option contract that traded on each date, with its full analytics. Filter by underlyings, expiries and option types (each `None` = all). Rows are ordered by date, underlying, expiry, option type and strike.
+
+```python
+calls = od.get_contracts(date_times=[date], underlyings=["NIFTY"], expiries=["20261229"], option_types=[OptionType.CALL])
+# returns pd.DataFrame -> 51 columns:
+#   identity:  "datetime", "msymbol_ukey", "exchange_symbol", "underlying_exchange_symbol", "underlying_msymbol_ukey",
+#              "expiration_date", "option_type", "strike_price", "lot_size"
+#   market:    "close_price", "open_interest", "volume_shs", "num_trades", "is_traded"
+#   inputs:    "underlying_price", "forward_price", "days_to_expiry", "time_to_expiry", "interest_rate"
+#   moneyness: "moneyness", "log_moneyness", "standardized_moneyness", "intrinsic_value", "time_value"
+#   volatility:"implied_volatility", "iv_status", "model_volatility", "volatility_source", "theoretical_price"
+#   greeks:    "delta", "gamma", "vega", "theta", "rho", "vanna", "volga", "charm", "veta", "speed", "zomma", "color",
+#              "dual_delta", "dual_gamma"
+#   other:     "elasticity", "probability_itm", "probability_touch", "breakeven_price"
+#   per lot:   "cash_delta", "cash_gamma", "cash_vega", "cash_theta"
+
+calls[calls[col.STRIKE_PRICE].isin([25000, 25700, 27000])][
+    ["exchange_symbol", "close_price", "implied_volatility", "iv_status", "delta", "gamma", "vega", "theta", "cash_delta"]]
+#         exchange_symbol  close_price  implied_volatility iv_status     delta     gamma       vega     theta    cash_delta
+# 57  NIFTY29DEC2625000CE       864.30            0.144187     valid  0.746867  0.000292  24.176972 -7.462360  1.243136e+06
+# 71  NIFTY29DEC2625700CE       422.35            0.139923     valid  0.507376  0.000375  30.204971 -7.997744  8.445111e+05
+# 97  NIFTY29DEC2627000CE        64.30            0.141445     valid  0.123290  0.000190  15.452638 -3.759669  2.052116e+05
+```
+
+`open_interest` and `volume_shs` are in units (shares or index units), not lots. `num_trades` is the number of trades on the day. NSE lists only the contracts that traded, so every row has `is_traded = True`. Use `get_contract_analytics` for contracts that did not trade.
+
+---
+
+#### `get_contract_analytics(date_times, ukeys)`
+
+The analytics of the given contracts on each date, **whether they traded or not**: what a backtest holding a contract needs every day until expiry.
+
+- A contract that traded gets the same row as in `get_contracts`.
+- A contract that did not trade is priced on its expiry's smile and forward that day: `is_traded = False`, `close_price` null, `volatility_source = "smile"`. Its `theoretical_price` is the price to mark it at.
+- A date after the contract's expiry, or before it was listed, has no row.
+- A ukey that is not an NSE option raises a `ValueError`.
+
+```python
+# NIFTY 29-Dec-2026 26650 PE: traded on 20 Nov, not on 27 Nov
+df = od.get_contract_analytics(date_times=[DateTime("20261120"), date], ukeys=[1893105])
+# returns pd.DataFrame -> the same 51 columns as get_contracts
+df[["datetime", "exchange_symbol", "is_traded", "close_price", "implied_volatility", "model_volatility",
+    "volatility_source", "theoretical_price", "delta"]]
+#    datetime      exchange_symbol  is_traded  close_price  implied_volatility  model_volatility volatility_source  theoretical_price     delta
+# 0  20261120  NIFTY29DEC2626650PE       True        905.9            0.136222          0.136222           implied         905.900000 -0.722220
+# 1  20261127  NIFTY29DEC2626650PE      False          NaN                 NaN          0.139257             smile        1057.776837 -0.804214
+```
+
+---
+
+#### `get_option_chain(date, underlying, expiry)`
+
+An expiry's traded calls and puts side by side: one row per strike, in ascending order. A side that did not trade at a strike is null. The result is empty if the expiry had no trades on the date.
+
+```python
+chain = od.get_option_chain(date=date, underlying="NIFTY", expiry="20261229")
+# returns pd.DataFrame -> ["days_to_expiry", "underlying_price", "forward_price", "strike_price",
+#     "ce_msymbol_ukey", "ce_close_price", "ce_implied_volatility", "ce_model_volatility", "ce_delta", "ce_gamma",
+#     "ce_vega", "ce_theta", "ce_open_interest", "ce_volume_shs",
+#     "pe_msymbol_ukey", "pe_close_price", "pe_implied_volatility", "pe_model_volatility", "pe_delta", "pe_gamma",
+#     "pe_vega", "pe_theta", "pe_open_interest", "pe_volume_shs"]
+chain[chain["strike_price"].isin([25500, 25700, 26000])][
+    ["strike_price", "ce_close_price", "ce_implied_volatility", "ce_delta", "pe_close_price", "pe_implied_volatility", "pe_delta"]]
+#      strike_price  ce_close_price  ce_implied_volatility  ce_delta  pe_close_price  pe_implied_volatility  pe_delta
+# 101       25500.0          531.25               0.141146  0.581349          341.80               0.144152 -0.418761
+# 105       25700.0          422.35               0.139923  0.507376          428.50               0.141729 -0.491283
+# 111       26000.0          287.75               0.138404  0.395644          594.05               0.140817 -0.601114
+```
+
+The `ce_` / `pe_` columns are those of `get_contracts` for the call and the put at the strike.
+
+---
+
+#### `get_smile(date, underlying, expiry)`
+
+An expiry's volatility smile: the options it is built from (see [How it is computed, step 5](#5-model-volatility-and-the-smile)), ordered by strike. Puts are below the forward and calls at or above it.
+
+```python
+smile = od.get_smile(date=date, underlying="NIFTY", expiry="20261229")
+# returns pd.DataFrame -> ["strike_price", "option_type", "moneyness", "log_moneyness", "standardized_moneyness",
+#                          "implied_volatility", "delta", "close_price"]
+#    strike_price option_type  moneyness  log_moneyness  standardized_moneyness  implied_volatility     delta  close_price
+# 0       12000.0          PE   0.466939      -0.761557               -2.968593            0.866410 -0.000977         1.90
+# 1       13000.0          PE   0.505850      -0.681514               -2.936992            0.783689 -0.001131         2.00
+# ...
+```
+
+Plot `implied_volatility` against `log_moneyness` or `delta` to see the skew.
+
+---
+
+#### `get_expiry_metrics(date_times, underlyings=None)`
+
+One row per date, underlying and expiry, with the smile summary, model-free volatility, expected move, open interest and max pain. Definitions are in [step 7](#7-expiry-metrics).
+
+```python
+em = od.get_expiry_metrics(date_times=[date], underlyings=["NIFTY"])
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "expiration_date", "underlying_msymbol_ukey",
+#     "days_to_expiry", "time_to_expiry", "underlying_price", "forward_price", "has_futures", "num_smile_points",
+#     "atm_iv", "iv_25d_call", "iv_25d_put", "iv_10d_call", "iv_10d_put", "risk_reversal_25d", "butterfly_25d",
+#     "risk_reversal_10d", "butterfly_10d", "model_free_volatility", "expected_move", "expected_move_pct",
+#     "atm_straddle_price", "call_open_interest", "put_open_interest", "call_volume", "put_volume",
+#     "put_call_oi_ratio", "put_call_volume_ratio", "max_pain_strike"]
+em[["expiration_date", "days_to_expiry", "atm_iv", "risk_reversal_25d", "butterfly_25d", "model_free_volatility",
+    "expected_move", "atm_straddle_price", "put_call_oi_ratio", "max_pain_strike"]].head(5)
+#   expiration_date  days_to_expiry    atm_iv  risk_reversal_25d  butterfly_25d  model_free_volatility  expected_move  atm_straddle_price  put_call_oi_ratio  max_pain_strike
+# 0        20261201             4.0  0.136572           0.012471       0.002590               0.149549     365.841890              292.10           0.589784          25700.0
+# 1        20261208            11.0  0.150044           0.001133       0.002263               0.159800     667.100941              531.50           0.882524          25700.0
+# 2        20261215            18.0  0.151211          -0.006522       0.000793               0.157060     860.839071              685.40           0.589699          25800.0
+# 3        20261222            25.0  0.146544          -0.006365       0.002303               0.153502     984.388912              782.65           0.921043          25700.0
+# 4        20261229            32.0  0.139958          -0.010956       0.003403               0.162346    1064.998373              850.85           1.148692          25500.0
+```
+
+Far expiries with only a few trades have no smile (`num_smile_points` below 3), so their smile metrics are null.
+
+---
+
+#### `get_underlying_metrics(date_times, underlyings=None)`
+
+One row per date and underlying: constant-maturity volatilities, 30-day skew, the VIX-style volatility, term structure, realized volatility and open interest. Definitions are in [step 8](#8-underlying-metrics). This is the method for volatility time series and cross-sectional screens.
+
+```python
+um = od.get_underlying_metrics(date_times=[date], underlyings=["NIFTY", "BANKNIFTY", "RELIANCE"])
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "underlying_msymbol_ukey", "underlying_price",
+#     "num_expiries", "atm_iv_30d", "atm_iv_60d", "atm_iv_90d", "risk_reversal_25d_30d", "butterfly_25d_30d",
+#     "model_free_volatility_30d", "term_structure_slope", "realized_volatility_20d", "realized_volatility_60d",
+#     "iv_rv_spread", "call_open_interest", "put_open_interest", "call_volume", "put_volume", "put_call_oi_ratio",
+#     "put_call_volume_ratio"]
+um[["underlying_exchange_symbol", "atm_iv_30d", "atm_iv_90d", "risk_reversal_25d_30d", "model_free_volatility_30d",
+    "term_structure_slope", "realized_volatility_20d", "iv_rv_spread"]]
+#   underlying_exchange_symbol  atm_iv_30d  atm_iv_90d  risk_reversal_25d_30d  model_free_volatility_30d  term_structure_slope  realized_volatility_20d  iv_rv_spread
+# 0                  BANKNIFTY    0.168129    0.166356              -0.014422                   0.180989             -0.001773                 0.228513     -0.060384
+# 1                      NIFTY    0.141554    0.145885              -0.009645                   0.164105              0.004330                 0.169645     -0.028091
+# 2                   RELIANCE    0.238572         NaN              -0.025340                   0.253764                   NaN                 0.421296     -0.182724
+```
+
+A time series, e.g. NIFTY through the March 2020 crash:
+
+```python
+dates = [DateTime(d) for d in ["20200302", "20200309", "20200316", "20200323"]]
+od.get_underlying_metrics(date_times=dates, underlyings=["NIFTY"])[
+    ["datetime", "atm_iv_30d", "model_free_volatility_30d", "realized_volatility_20d"]]
+#    datetime  atm_iv_30d  model_free_volatility_30d  realized_volatility_20d
+# 0  20200302    0.237610                   0.259377                 0.205217
+# 1  20200309    0.302753                   0.311635                 0.245978
+# 2  20200316    0.695526                   0.603825                 0.459811
+# 3  20200323    0.893755                   0.722475                 0.674476
+```
+
+`atm_iv_90d` is null when the underlying's last expiry is less than 90 days away. Most stocks list only three monthly expiries.
+
+---
+
+#### `get_volatility_rank(date_times, underlyings=None)`
+
+The 30-day ATM volatility's rank and percentile over the past year, for each date and underlying. Definitions are in [step 9](#9-volatility-rank).
+
+```python
+vr = od.get_volatility_rank(date_times=[date], underlyings=["NIFTY", "BANKNIFTY", "RELIANCE"])
+# returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "underlying_msymbol_ukey", "atm_iv_30d",
+#                          "iv_rank_1y", "iv_percentile_1y", "num_observations"]
+#    datetime underlying_exchange_symbol  underlying_msymbol_ukey  atm_iv_30d  iv_rank_1y  iv_percentile_1y  num_observations
+# 0  20261127                  BANKNIFTY                 178505.0    0.168129    0.305786          0.734127             252.0
+# 1  20261127                      NIFTY                 969823.0    0.141554    0.318070          0.686508             252.0
+# 2  20261127                   RELIANCE                1162500.0    0.238572    0.501852          0.718254             252.0
+```
+
+`iv_rank_1y` is 0 at the year's low and 1 at its high. `iv_percentile_1y` is the share of the past year's days with a lower or equal volatility. A spike inflates the range, so rank sits below percentile for a long time after one; percentile is the more robust of the two.
+
+---
+
+#### `get_position_greeks(date, positions)`
+
+The value and greeks of each options position on a date. `positions` has `"msymbol_ukey"` and `"quantity"` (signed units).
+
+```python
+# a NIFTY short strangle: short 1 lot (65) each of the 29-Dec-2026 27000 CE and 24000 PE
+positions = pd.DataFrame({
+    "msymbol_ukey": [1436795, 1436790],
+    "quantity":     [-65, -65],
+})
+pg = od.get_position_greeks(date=date, positions=positions)
+# returns pd.DataFrame -> ["msymbol_ukey", "exchange_symbol", "underlying_exchange_symbol", "expiration_date",
+#     "option_type", "strike_price", "quantity", "underlying_price", "theoretical_price", "model_volatility",
+#     "volatility_source", "value", "delta", "cash_delta", "cash_gamma", "cash_vega", "cash_theta"]
+#    msymbol_ukey      exchange_symbol  quantity  theoretical_price  model_volatility volatility_source        value     delta     cash_delta    cash_gamma    cash_vega  cash_theta
+# 0     1436795.0  NIFTY29DEC2627000CE       -65               64.3          0.141445           implied -4179.500004 -8.013824 -205211.588891 -80997.497397 -1004.421498  244.378457
+# 1     1436790.0  NIFTY29DEC2624000PE       -65               44.4          0.165144           implied -2886.000000  5.018185  128501.667831 -49243.993056  -712.971949  169.121260
+```
+
+| Column | Meaning (per position, ₹ unless noted) |
+| ------ | ------------------------------------- |
+| `theoretical_price` | Price per unit: the close for a contract that traded, the smile's price otherwise |
+| `value` | `theoretical_price × quantity` (negative for a short) |
+| `delta` | Units of the underlying the position moves like (`delta × quantity`) |
+| `cash_delta`, `cash_gamma`, `cash_vega`, `cash_theta` | As defined in [step 6](#6-greeks-and-their-units), for the position's quantity |
+
+The position's contract terms (underlying, expiry, type, strike) always come back. A position with no analytics on the date has null value and greeks: either the contract has expired, or its expiry has no smile.
+
+---
+
+#### `get_portfolio_greeks(date, positions)`
+
+`get_position_greeks` summed per underlying, plus a `TOTAL` row for the portfolio.
+
+```python
+pf = od.get_portfolio_greeks(date=date, positions=positions)
+# returns pd.DataFrame -> ["underlying_exchange_symbol", "underlying_price", "value", "delta", "cash_delta",
+#                          "cash_gamma", "cash_vega", "cash_theta"]
+#   underlying_exchange_symbol  underlying_price        value     delta   cash_delta     cash_gamma    cash_vega  cash_theta
+# 0                      NIFTY           25607.2 -7065.500004 -2.995639 -76709.92106 -130241.490454 -1717.393447  413.499717
+# 1                      TOTAL               NaN -7065.500004       NaN -76709.92106 -130241.490454 -1717.393447  413.499717
+```
+
+The strangle above is worth −₹7,066 (the premium received). It is short ₹76,710 of NIFTY. Each 1% move changes that by −₹1,30,241. It loses ₹1,717 per volatility point and earns ₹413 a day from time decay.
+
+- `delta` (in units) is summed per underlying but not in the `TOTAL` row, since units of different underlyings cannot be added. Use `cash_delta` for the portfolio.
+- If any position of an underlying has no analytics, that underlying's sums and the total are null, so a partial sum is never shown as complete.
+
+### Examples
+
+**Screen F&O stocks on volatility.** Rich implied volatility relative to the past year and to realized volatility:
+
+```python
+um = od.get_underlying_metrics(date_times=[date])
+vr = od.get_volatility_rank(date_times=[date])
+screen = um.merge(vr[["underlying_exchange_symbol", "iv_rank_1y", "iv_percentile_1y"]], on="underlying_exchange_symbol")
+screen[(screen["iv_percentile_1y"] > 0.8) & (screen["iv_rv_spread"] > 0)].sort_values("iv_rv_spread", ascending=False)[
+    ["underlying_exchange_symbol", "atm_iv_30d", "realized_volatility_20d", "iv_rv_spread", "iv_percentile_1y"]].head(10)
+#     underlying_exchange_symbol  atm_iv_30d  realized_volatility_20d  iv_rv_spread  iv_percentile_1y
+# 215                        UPL    0.352114                 0.301948      0.050166          0.935780
+# 29                   BANKINDIA    0.374532                 0.337718      0.036814          0.834101
+# 222                    YESBANK    0.364194                 0.331784      0.032410          0.835341
+```
+
+**Mark a position through a backtest**, including the days its contract did not trade:
+
+```python
+from mtech import DateUtils, Region
+days = DateUtils().get_busdate_range(DateTime("20261117"), date, Region("IN"))
+marks = od.get_contract_analytics(date_times=days, ukeys=[1893105])     # NIFTY 29-Dec-2026 26650 PE
+marks[["datetime", "is_traded", "close_price", "theoretical_price", "model_volatility", "volatility_source", "delta"]]
+#    datetime  is_traded  close_price  theoretical_price  model_volatility volatility_source     delta
+# 0  20261117       True      1127.55        1127.550000          0.107759           implied -0.866435
+# ...
+# 6  20261126       True       797.00         797.000000          0.132846           implied -0.716065
+# 7  20261127      False          NaN        1057.776837          0.139257             smile -0.804214
+```
+
+On 27 Nov the put did not trade, so it is marked at the smile's volatility for its strike (13.9%) and that day's forward.
+
+**Find a contract's ukey** from its exchange symbol:
+
+```python
+c = od.get_contracts(date_times=[date], underlyings=["NIFTY"], expiries=["20261229"])
+c.loc[c["exchange_symbol"] == "NIFTY29DEC2627000CE", ["msymbol_ukey", "lot_size"]]
+#      msymbol_ukey  lot_size
+# 97     1436795.0      65.0
+```
+
+### Notes
+
+- **End of day only.** Everything is computed from the day's closing prices; there is no intraday data.
+- **Only traded contracts are in `get_contracts`**, because NSE's bhavcopy lists only those. Use `get_contract_analytics` for any contract on any date until its expiry.
+- **Corporate actions.** When NSE adjusts the strikes of a stock's options for a corporate action (a split, bonus or special dividend), the adjusted contracts are new contracts with new exchange symbols and ukeys. A position held across such an event must be moved to the new contract.
+- **Expiry day.** On a contract's last day its close is its settlement value: `iv_status = "expiry_day"`, with no volatility or greeks. The expiry's smile metrics are null that day, but its open interest, volume and max pain are given.
+- **Underlyings without a SPAN price.** A few underlyings of 2012 (NSE's options on foreign indices) have no realized volatility.
+
+---
+
 ## OptionsMargin
 
 NSE F&O exchange margins - SPAN plus exposure (extreme loss) margin - for portfolios of futures and options, computed from NSE Clearing's daily SPAN risk-parameter files (from 2008). Use it to see the margin a position needs, how much a trade adds or saves, how much hedging reduces margin, and how the portfolio fares under SPAN's stress scenarios.
@@ -2254,6 +2806,7 @@ col.DATETIME                  # "datetime"
 col.CLOSE_PRICE               # "close_price"
 col.WEIGHT                    # "weight"
 col.TOTAL_MARGIN              # "total_margin" (the OptionsMargin outputs have constants too)
+col.IMPLIED_VOLATILITY        # "implied_volatility" (and every other OptionsData output column)
 ```
 
 Use the constants instead of typing column names, e.g. `df[col.CLOSE_PRICE]`. `dir(col)` lists them all.
@@ -2297,11 +2850,22 @@ Used by `Universe.get_universe` / `get_ukeys` and as `ref_univ` in `UniverseBuck
 
 ### `OptionType`
 
-`CALL` (`"CE"`), `PUT` (`"PE"`) - `MarketData` options methods.
+`CALL` (`"CE"`), `PUT` (`"PE"`) - `MarketData` options methods and `OptionsData.get_contracts`.
 
 ### `MarginBasis`
 
 `END_OF_DAY`, `START_OF_DAY` - see [OptionsMargin](#basis).
+
+### Options analytics statuses
+
+The values of `OptionsData`'s status columns. Results carry them as plain strings (e.g. `"valid"`), so compare with the string or with the enum's `.value`. See [How it is computed](#how-it-is-computed).
+
+| Enum | Column | Values |
+| --- | --- | --- |
+| `IVStatus` | `iv_status` | `VALID`, `EXPIRY_DAY`, `INVALID_INPUT`, `BELOW_INTRINSIC`, `ABOVE_UPPER_BOUND`, `BELOW_MIN_VOLATILITY`, `ABOVE_MAX_VOLATILITY` |
+| `VolatilitySource` | `volatility_source` | `IMPLIED`, `SMILE`, `NONE` |
+| `ForwardSource` | `forward_source` | `FUTURES`, `PARITY`, `CARRY` |
+| `InterestRateSource` | `interest_rate_source` | `SPAN_DELTA`, `SPAN_FILE` |
 
 ### `FinancialReportType` / `FinancialReportPeriod`
 
