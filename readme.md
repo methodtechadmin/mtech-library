@@ -2361,9 +2361,9 @@ vr = od.get_volatility_rank(date_times=[date], underlyings=["NIFTY", "BANKNIFTY"
 # returns pd.DataFrame -> ["datetime", "underlying_exchange_symbol", "underlying_msymbol_ukey", "atm_iv_30d",
 #                          "iv_rank_1y", "iv_percentile_1y", "num_observations"]
 #    datetime underlying_exchange_symbol  underlying_msymbol_ukey  atm_iv_30d  iv_rank_1y  iv_percentile_1y  num_observations
-# 0  20261127                  BANKNIFTY                 178505.0    0.168129    0.305786          0.734127             252.0
-# 1  20261127                      NIFTY                 969823.0    0.141554    0.318070          0.686508             252.0
-# 2  20261127                   RELIANCE                1162500.0    0.238572    0.501852          0.718254             252.0
+# 0  20261127                  BANKNIFTY                   178505    0.168129    0.305786          0.734127             252.0
+# 1  20261127                      NIFTY                   969823    0.141554    0.318070          0.686508             252.0
+# 2  20261127                   RELIANCE                  1162500    0.238572    0.501852          0.718254             252.0
 ```
 
 `iv_rank_1y` is 0 at the year's low and 1 at its high. `iv_percentile_1y` is the share of the past year's days with a lower or equal volatility. A spike inflates the range, so rank sits below percentile for a long time after one; percentile is the more robust of the two.
@@ -2385,8 +2385,8 @@ pg = od.get_position_greeks(date=date, positions=positions)
 #     "option_type", "strike_price", "quantity", "underlying_price", "theoretical_price", "model_volatility",
 #     "volatility_source", "value", "delta", "cash_delta", "cash_gamma", "cash_vega", "cash_theta"]
 #    msymbol_ukey      exchange_symbol  quantity  theoretical_price  model_volatility volatility_source        value     delta     cash_delta    cash_gamma    cash_vega  cash_theta
-# 0     1436795.0  NIFTY29DEC2627000CE       -65               64.3          0.141445           implied -4179.500004 -8.013824 -205211.588891 -80997.497397 -1004.421498  244.378457
-# 1     1436790.0  NIFTY29DEC2624000PE       -65               44.4          0.165144           implied -2886.000000  5.018185  128501.667831 -49243.993056  -712.971949  169.121260
+# 0       1436795  NIFTY29DEC2627000CE       -65               64.3          0.141445           implied -4179.500004 -8.013824 -205211.588891 -80997.497397 -1004.421498  244.378457
+# 1       1436790  NIFTY29DEC2624000PE       -65               44.4          0.165144           implied -2886.000000  5.018185  128501.667831 -49243.993056  -712.971949  169.121260
 ```
 
 | Column | Meaning (per position, ₹ unless noted) |
@@ -2456,13 +2456,14 @@ On 27 Nov the put did not trade, so it is marked at the smile's volatility for i
 c = od.get_contracts(date_times=[date], underlyings=["NIFTY"], expiries=["20261229"])
 c.loc[c["exchange_symbol"] == "NIFTY29DEC2627000CE", ["msymbol_ukey", "lot_size"]]
 #      msymbol_ukey  lot_size
-# 97     1436795.0      65.0
+# 97       1436795        65
 ```
 
 ### Notes
 
 - **End of day only.** Everything is computed from the day's closing prices; there is no intraday data.
 - **Only traded contracts are in `get_contracts`**, because NSE's bhavcopy lists only those. Use `get_contract_analytics` for any contract on any date until its expiry.
+- **Identifiers are integers.** `msymbol_ukey`, `underlying_msymbol_ukey`, `lot_size` and the option chain's `ce_msymbol_ukey` / `pe_msymbol_ukey` are pandas nullable integers (`Int64`): a missing value (e.g. a strike with no put) is `<NA>`, not NaN.
 - **Corporate actions.** When NSE adjusts the strikes of a stock's options for a corporate action (a split, bonus or special dividend), the adjusted contracts are new contracts with new exchange symbols and ukeys. A position held across such an event must be moved to the new contract.
 - **Expiry day.** On a contract's last day its close is its settlement value: `iv_status = "expiry_day"`, with no volatility or greeks. The expiry's smile metrics are null that day, but its open interest, volume and max pain are given.
 - **Underlyings without a SPAN price.** A few underlyings of 2012 (NSE's options on foreign indices) have no realized volatility.
