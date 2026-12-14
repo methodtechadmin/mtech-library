@@ -524,7 +524,9 @@ df = ub.by_industry_level(date=sdate, univ=ukeys, category=col.GICS_INDUSTRY)
 
 #### `by_earnings_window(date, univ, window_start_days=-5, window_end_days=5)`
 
-Flags securities whose nearest earnings release (previous or upcoming quarter) is within `[window_start_days, window_end_days]` days of `date`. Negative values are days before the release, positive values days after.
+Flags securities whose nearest earnings release (previous or upcoming quarter) is within `[window_start_days, window_end_days]` business days of `date`. Negative values are days before the release, positive values days after.
+
+The release date is the first trading day the market can trade on the results: the business day after the company's results filing on NSE or BSE. It is point in time, as known on the business day before `date`: a past quarter uses its actual filing, an upcoming one the board-meeting date the company has notified to the exchanges, otherwise an estimate from its past filing pattern. A stock with no date known that way is not flagged.
 
 | Parameter             | Type          | Description                           |
 | --------------------- | ------------- | ------------------------------------- |
@@ -959,7 +961,7 @@ ukeys = Universe(Region("IN")).get_ukeys(univ_type=UniverseType.NIFTY, date=sdat
 cd = CorporateData()
 ```
 
-Financial data is point-in-time: `as_on_date` sees only results published by then, so backtests have no look-ahead. Amounts are in ₹ millions (Adani Enterprises' quarterly revenue of ₹29,180 crore shows as `291800.2`); per-share metrics are in ₹.
+Financial data is point-in-time: `as_on_date` sees only results published by then, so backtests have no look-ahead. A statement becomes available on the first trading day after the company files it with the exchange; a statement with no known filing date becomes available the day after the SEBI filing deadline for its period. Amounts are in ₹ millions (Adani Enterprises' quarterly revenue of ₹29,180 crore shows as `291800.2`); per-share metrics are in ₹.
 
 ### Methods
 
@@ -1182,11 +1184,13 @@ Company name and GICS classification.
 
 ```python
 df = si.get_company_metadata(ukeys=ukeys)
-# returns pd.DataFrame -> ["msymbol_ukey", "company_name", "gics_sector", "gics_group", "gics_industry", "gics_sub_industry"]
+# returns pd.DataFrame -> ["msymbol_ukey", "company_name", "gics_sector", "gics_group", "gics_industry", "gics_sub_industry", "gics_source"]
 #    msymbol_ukey                     company_name             gics_sector                        gics_group
 # 0         47253            Adani Enterprises Ltd             Industrials                     Capital Goods
 # 1         78194  Apollo Hospitals Enterprise Ltd             Health Care  Health Care Equipment & Services
 ```
+
+`gics_source` says where the classification came from, in order of priority: `manual` (curated overrides, which also cover REITs and InvITs), `finnhub` (by exchange symbol), `manual_symbol`, `finnhub_isin`, `cmots` (CMOTS industry mapped to GICS), `cmots_sector`, or `none` when no source has one. The risk model's industry factors use this classification.
 
 ---
 
@@ -1353,7 +1357,7 @@ df = rt.returns_rsquared(date_times=dates, return_type=ReturnType.TOTAL, ukeys=u
 
 Data from the INEC1 equity risk model and the risk of portfolios: factor exposures, volatility, variance attribution and P&L attribution.
 
-INEC1 explains each stock's return as `market + style factors + industry factors + specific (idiosyncratic) return`. It has 40 factors: `MARKET`, style factors (`BETA`, `SIZE`, `VALUE`, `LTMOM`, `STREV`, `LOWVOL`, `LIQUIDITY`, `PROFIT`, `GROWTH`, `LEVERAGE`, `EARNYIELD`, `DIVYIELD`, `EARNVAR`) and industry factors (`BANKS`, `SOFTWARE`, `PHARMA`, ...) - `get_factor_map()` lists them. Volatilities are annualized fractions (`0.15` = 15% a year).
+INEC1 explains each stock's return as `market + style factors + industry factors + specific (idiosyncratic) return`. It has 38 factors: `MARKET`, 13 style factors (`BETA`, `SIZE`, `VALUE`, `LTMOM`, `STREV`, `LOWVOL`, `LIQUIDITY`, `PROFIT`, `GROWTH`, `LEVERAGE`, `EARNYIELD`, `DIVYIELD`, `EARNVAR`) and 24 GICS-based industry factors (`BANKS`, `SOFTWARE`, `PHARMA`, ...) - `get_factor_map()` lists them. Volatilities are annualized fractions (`0.15` = 15% a year).
 
 ```python
 from mtech import RiskDecomposition, Universe, DateTime, Region
@@ -1391,7 +1395,7 @@ All take `date_times: List[DateTime]` (except `get_factor_map`) and return a `pd
 `wide_format=True` pivots to one column per factor:
 
 - factor loadings: `datetime, msymbol_ukey, in_estu, AERODEF, AUTOCOMP, ..., VALUE` (one row per security)
-- factor covariance: `datetime, factor_name_1, AERODEF, ..., VALUE` (a 40 × 40 matrix per date)
+- factor covariance: `datetime, factor_name_1, AERODEF, ..., VALUE` (a 38 × 38 matrix per date)
 
 ```python
 loadings = rd.get_factor_loadings(date_times=[sdate], wide_format=True)
@@ -1830,11 +1834,13 @@ The daily return of each scheme's benchmark, or its compounded return over a ran
 
 ```python
 mf.get_scheme_benchmark_daily_returns(date_times=[sdate], fund_scheme_names=schemes)
-# returns pd.DataFrame -> ["datetime", "amfi_mf_code", "fund_name", "scheme_name", "benchmark_name", "return"]
+# returns pd.DataFrame -> ["datetime", "amfi_mf_code", "fund_name", "scheme_name", "benchmark_name", "return", "total_return"]
 
 mf.get_cumulative_daily_benchmark_returns(start_date=sdate, end_date=edate, fund_scheme_names=schemes)
 # returns pd.DataFrame -> ["fund_name", "scheme_name", "benchmark_name", "return"]
 ```
+
+`return` is the benchmark's price return. `total_return` (daily only) is its total return, dividends included, from NSE Indices' official total return indices; it is filled only on dates when every index in the benchmark has one, and is empty otherwise (BSE indices, for example). The cumulative return is the price return.
 
 ### NAV and returns
 
