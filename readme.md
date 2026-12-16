@@ -67,7 +67,7 @@ from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType, Marg
 | `UniverseBucketing` | Bucket securities by market cap, liquidity, risk, sector, earnings and IPO windows, instrument type  |
 | `MarketData`        | Prices, volumes, ADTV, market cap, returns, futures, options, F&O ban list, delivery %, block / bulk deals |
 | `CorporateActions`  | Splits, bonuses and dividends                                                                        |
-| `CorporateData`     | Financial statement metrics and shareholding pattern                                                 |
+| `CorporateData`     | Financial statement metrics, shareholding pattern and earnings (results) dates                       |
 | `SecurityInfo`      | Security master lookups: symbols, ISINs, ukeys, derivatives of an underlying, company metadata       |
 | `Returns`           | Daily, cumulative, forward, category and residual returns                                            |
 | `RiskDecomposition` | INEC1 risk model data and portfolio risk: exposures, volatility, variance attribution, P&L, event sensitivity |
@@ -1057,6 +1057,93 @@ df = cd.get_share_holding_aggregate_data_for_periods(
     as_on_date=sdate, ukeys=ukeys, periods=[DateTime("20240331"), DateTime("20231231")],
 )
 ```
+
+---
+
+#### `get_earnings_dates(periods, ukeys=None)`
+
+Earnings (results) dates by quarter: for each company issue, when the results for the quarter came out (or are expected), from the companies' results filings on NSE and BSE, the exchanges' board meeting notices, and the data vendors.
+
+| Parameter   | Type               | Description                                                               |
+| ----------- | ------------------ | ------------------------------------------------------------------------- |
+| `periods` | `List[DateTime]` | Quarter end dates, up to the current quarter                              |
+| `ukeys`   | `List[int]`      | Security keys (`None`: all companies)                                   |
+
+```python
+df = cd.get_earnings_dates(periods=[DateTime("20260930"), DateTime("20261231")], ukeys=[47253])
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "period", "exchange_symbol", "earn_report_date", "first_trading_date",
+#                          "earn_report_time", "earn_report_timestamp", "earn_date_source", "earn_data_avail_date",
+#                          "earn_proj_date", "earn_proj_source", "earn_proj_known_date", "earn_status"]
+#    period exchange_symbol earn_report_date first_trading_date earn_report_time earn_report_timestamp earn_date_source earn_data_avail_date earn_proj_date earn_proj_source earn_proj_known_date earn_status
+# 0  20260930        ADANIENT         20261028           20261029              dmh   2026-10-28 13:33:58       bse_filing             20261030       20261028       nse_notice             20261014    reported
+# 1  20261231        ADANIENT             None               None             None                  None             None                 None       20270202         estimate             20260204   projected
+```
+
+| Column | Description |
+| --- | --- |
+| `datetime`, `period` | The quarter end |
+| `exchange_symbol` | The company's NSE symbol, else its BSE scrip code (both issues of a dual-listed company carry the same symbol and dates) |
+| `earn_report_date` | The day the results were made public |
+| `earn_report_time` | `EarningsReportTime`: `bmo` before the open (09:15), `dmh` during market hours, `amc` after the close (15:30); empty when not known |
+| `earn_report_timestamp` | Date and time of the exchange filing (IST), for results from an exchange filing |
+| `earn_date_source` | `EarningsDateSource` of the report date: `nse_filing` / `bse_filing` (the earlier of the two), else a vendor (`fh`, `eodhd`) |
+| `first_trading_date` | The first business day the market can trade on the results: the report day for results out before the open, else the next business day |
+| `earn_data_avail_date` | The first business day the figures are in the fundamentals data (`first_trading_date` plus one business day) |
+| `earn_proj_date`, `earn_proj_source`, `earn_proj_known_date` | The projected date before the report: the meeting date of the last exchange notice (`nse_notice` / `bse_notice`, published on `earn_proj_known_date`), else an estimate (`estimate`: from the same quarter last year, else the last quarter's delay, else the SEBI results deadline - never after the deadline) |
+| `earn_status` | `EarningsStatus`: `reported`; not reported yet: `projected_confirmed` (an exchange notice scheduled the results meeting) or `projected` (an estimate) |
+
+- Rows not reported yet have empty report and availability dates. The current quarter is all projected rows.
+- The rows are as known today, not as known on past dates (a past quarter shows its actual report date). For point-in-time use - signals, backtests - use `get_earnings_date_distance`.
+- Raises `ValueError` for a date that is not a quarter end, or after the current quarter.
+
+---
+
+#### `get_earnings_date_distance(date_times, ukeys=None)`
+
+Per date, each company issue's earnings for the previous quarter and the current one, **as known on that date** (point in time: no later information), with the number of business days to them.
+
+| Parameter      | Type               | Description                            |
+| -------------- | ------------------ | -------------------------------------- |
+| `date_times` | `List[DateTime]` | Business days                          |
+| `ukeys`      | `List[int]`      | Security keys (`None`: all companies) |
+
+```python
+df = cd.get_earnings_date_distance(date_times=[DateTime("20261210")], ukeys=[47253])
+# returns pd.DataFrame -> ["datetime", "msymbol_ukey", "prev_qtr_first_trading_date", "prev_qtr_days_to_first_trading_date",
+#                          "curr_qtr_first_trading_date", "curr_qtr_days_to_first_trading_date",
+#                          "prev_qtr_earn_date_source", "curr_qtr_earn_date_source"]
+#    datetime  msymbol_ukey prev_qtr_first_trading_date  prev_qtr_days_to_first_trading_date curr_qtr_first_trading_date  curr_qtr_days_to_first_trading_date prev_qtr_earn_date_source curr_qtr_earn_date_source
+# 0  20261210       47253.0                    20261029                                 28.0                    20270203                                -37.0                  reported                  estimate
+```
+
+- `*_first_trading_date`: as in `get_earnings_dates`. `*_days_to_first_trading_date`: business days from it to the date - positive: past, negative: still to come.
+- `*_earn_date_source` (`EarningsDateSource`): `reported` (the results were out by the date), else the meeting date of the last exchange notice published by the date (`nse_notice` / `bse_notice`), else an estimate from the reports known by the date (`estimate`).
+- Raises `ValueError` for a date that is not a business day, or not added yet (each business day is added by the nightly job).
+- `UniverseBucketing.by_earnings_window` buckets a universe on these rows.
+
+---
+
+#### `get_earnings_dates_for_range(start_date, end_date, ukeys=None, include_projected=True)`
+
+All earnings (results) from `start_date` to `end_date` (both included), with every column of `get_earnings_dates`, in date order: an earnings calendar.
+
+| Parameter             | Type          | Description                                                                                       |
+| --------------------- | ------------- | ------------------------------------------------------------------------------------------------- |
+| `start_date`        | `DateTime`  | First day                                                                                         |
+| `end_date`          | `DateTime`  | Last day                                                                                          |
+| `ukeys`             | `List[int]` | Security keys (`None`: all companies)                                                           |
+| `include_projected` | `bool`      | Also the results not out yet, by their projected date (`earn_proj_date`); `False`: reported only |
+
+```python
+df = cd.get_earnings_dates_for_range(start_date=DateTime("20261201"), end_date=DateTime("20261231"))
+# returns pd.DataFrame -> the columns of get_earnings_dates   (70 rows: 65 reported, 5 projected_confirmed)
+#    msymbol_ukey    period exchange_symbol earn_report_date first_trading_date earn_report_time earn_report_timestamp earn_date_source earn_status
+# 0        1086.0  20260331       INDIANORG         20261201           20261202              amc   2026-12-01 16:24:04       bse_filing    reported
+```
+
+- Reported results are matched on `earn_report_date`, results not out yet on `earn_proj_date`. A late filer's report for an older quarter is included when it falls in the range.
+- For a range ahead of today, the rows are projections: `projected_confirmed` for the meetings the exchanges' notices have scheduled, `projected` for the estimates.
+- As known today, like `get_earnings_dates`.
 
 ---
 
@@ -3008,6 +3095,16 @@ Used by `Universe.get_universe` / `get_ukeys` and as `ref_univ` in `UniverseBuck
 | `FULL`, `COVERAGE`, `COVERAGE_W_INDICES`, `ESTIMATION`, `RM_STANDARD` | Risk-model universes - see [Universe](#universe); `RM_STANDARD` is the comparison universe of the `UniverseBucketing` standard categories |
 
 `Universe(region).get_universe_map()` gives the display name of each.
+
+### `EarningsStatus`, `EarningsDateSource`, `EarningsReportTime`
+
+The values in the earnings columns of `CorporateData.get_earnings_dates` / `get_earnings_date_distance` / `get_earnings_dates_for_range`. The columns hold the values as strings; the enums are string enums, so `df["earn_status"] == EarningsStatus.REPORTED` works.
+
+| Enum | Values |
+| --- | --- |
+| `EarningsStatus` | `REPORTED` (`reported`), `PROJECTED_CONFIRMED` (`projected_confirmed`: an exchange notice scheduled the results meeting), `PROJECTED` (`projected`: an estimate) |
+| `EarningsDateSource` | `NSE_FILING`, `BSE_FILING` (the results filing), `FH`, `EODHD` (a vendor's report date), `NSE_NOTICE`, `BSE_NOTICE` (an exchange's board meeting notice), `ESTIMATE`, `REPORTED` (distance: the report was out by the date) |
+| `EarningsReportTime` | `BEFORE_MARKET_OPEN` (`bmo`), `DURING_MARKET_HOURS` (`dmh`), `AFTER_MARKET_CLOSE` (`amc`) |
 
 ### `VOLUME_TYPE`
 
