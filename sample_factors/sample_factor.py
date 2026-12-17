@@ -1,21 +1,11 @@
-from abstract_factor import AbstractFactor
-
-from mtech import Region
-from mtech import DateTime
-from mtech import CorporateActions
-from mtech import CorporateData
-from mtech import Universe
-from mtech import DateUtils
-from mtech import MarketData
-from mtech import constants as cns
-from mtech import columns as col
-
 import pandas as pd
 
+from mtech import DateTime, DateUtils, MarketData, Region, Universe
+from mtech import columns as col
+from mtech import constants as cns
+from mtech.abstract_factor import AbstractFactor
 from mtech.enums import UniverseType
-from mtech.enums import FinancialReportType
-from mtech.enums import FinancialReportMetric
-from mtech.enums import FinancialReportPeriod
+
 
 class SampleFactor(AbstractFactor):
 
@@ -64,7 +54,15 @@ class SampleFactor(AbstractFactor):
 
 if __name__ == "__main__":
     factor = SampleFactor(Region("IN"))
-    df = factor.compute(DateTime("20200101"))
-    print(df)
 
-    factor.backfill(DateTime("20200101"),DateTime("20200105"))
+    # 1. Check one date (always computed, not saved)
+    print(factor.compute(DateTime("20240102")))
+
+    # 2. Compute the dates that are not saved yet and save them to S3
+    factor.backfill(sdate=DateTime("20240101"), edate=DateTime("20240131"))
+
+    # 3. Look at a saved date
+    print(factor.fetch(DateTime("20240102")))
+
+    # 4. Publish all the saved dates
+    factor.upload_alpha()

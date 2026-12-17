@@ -77,7 +77,7 @@ from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType, Marg
 | `OptionsMargin`     | NSE F&O exchange margins (SPAN + exposure) for portfolios of futures and options                     |
 | `UserData`          | Datasets uploaded by your organisation in the Alpha Machine                                          |
 | `AbstractFactor`    | Base class to compute, backfill and publish your own factor                                          |
-| `s3_helper`         | List, read and save files in the code editor's S3 folders                                            |
+| `s3_helper`         | List, read, save and remove files in the code editor's S3 folders                                    |
 | `constants`         | Named constants (e.g. `cns.COMMON_STOCK`)                                                            |
 | `columns`           | Standard column names (e.g. `col.MSYMBOL_UKEY`)                                                      |
 
@@ -2889,7 +2889,7 @@ df = ud.get_user_uploaded_data("my_signals", DateTime("20240628"))
 
 ## AbstractFactor
 
-Base class for your own factor. You write `compute` for one date; `backfill` runs it over many dates and saves each date to S3, and `upload_alpha` publishes the saved dates as your alpha. A saved date is not computed again unless you call `backfill` with `force_query=True`. `backfill` and `upload_alpha` work only inside the code editor, which sets the S3 folders and identifies the user.
+Base class for your own factor. You write `compute` for one date; `backfill` runs it over many dates and saves each date to S3, `fetch` returns one saved date, and `upload_alpha` publishes the saved dates as your alpha. A saved date is not computed again unless you pass `force_query=True` to `backfill` or `fetch`. `fetch`, `backfill` and `upload_alpha` work only inside the code editor, which sets the S3 folders and identifies the user.
 
 ```python
 from mtech import DateTime, MarketData, Region, Universe
@@ -2936,7 +2936,28 @@ The only method you write. It returns the factor for one date, as a DataFrame wi
 
 Return `None` or an empty DataFrame to skip a date.
 
-Calling `compute` yourself always runs your code: it neither reads nor saves anything in S3.
+Calling `compute` yourself always runs your code: it neither reads nor saves anything in S3. To get the saved values, use `fetch`.
+
+---
+
+#### `fetch(date, organization=False, force_query=False)`
+
+Returns the factor for one date as saved in its CSV on S3, with the columns `Date`, `ExchangeSymbol` and `Alpha`. A date that has no CSV yet is computed and saved first, as `backfill` would.
+
+| Parameter        | Type         | Description                                                                       |
+| ---------------- | ------------ | --------------------------------------------------------------------------------- |
+| `date`         | `DateTime` | The date                                                                          |
+| `organization` | `bool`     | `True` reads from the organisation's common folder, `False` from your own folder |
+| `force_query`  | `bool`     | `True` computes the date again and replaces its CSV, even if it is saved          |
+
+```python
+df = factor.fetch(DateTime("20240102"))
+
+# after changing compute: compute the date again and replace its CSV
+df = factor.fetch(DateTime("20240102"), force_query=True)
+```
+
+- Returns `None` if `compute` returns nothing for the date. No CSV is saved, and with `force_query=True` an old CSV is removed.
 
 ---
 
@@ -2962,12 +2983,10 @@ factor.backfill(dates=[DateTime("20240131"), DateTime("20240229")])
 factor.backfill(sdate=DateTime("20240101"), edate=DateTime("20240628"), force_query=True)
 ```
 
-Each daily CSV has the columns `Date`, `ExchangeSymbol` and `Alpha`. To look at a saved date in your own folder, read its CSV with [`s3_helper`](#s3_helper):
+Each daily CSV has the columns `Date`, `ExchangeSymbol` and `Alpha`. To look at a saved date, use [`fetch`](#fetchdate-organizationfalse-force_queryfalse):
 
 ```python
-from mtech import s3_helper as s3
-
-df = s3.read("OneDayReversal/20240102.csv")   # {class}/{date}.csv
+df = factor.fetch(DateTime("20240102"))
 ```
 
 - Pass either `sdate` and `edate`, or `dates`, not both.
@@ -3002,7 +3021,7 @@ factor.upload_alpha(organization=True)
 
 ## s3_helper
 
-List, read and save files in the code editor's S3 folders. Paths are relative to your own folder; add `organization=True` to any function to use the organisation's common folder instead. Works only inside the code editor.
+List, read, save and remove files in the code editor's S3 folders. Paths are relative to your own folder; add `organization=True` to any function to use the organisation's common folder instead. Works only inside the code editor.
 
 ```python
 from mtech import s3_helper as s3
@@ -3011,6 +3030,7 @@ s3.ls()                                        # what is in your own folder
 s3.save(df, "my_folder/prices.csv")            # save a DataFrame
 df = s3.read("my_folder/prices.csv")           # read it back
 s3.read("shared.parquet", organization=True)   # from the organisation's common folder
+s3.remove("my_folder/prices.csv")              # delete a file
 ```
 
 ### Functions
@@ -3023,6 +3043,7 @@ s3.read("shared.parquet", organization=True)   # from the organisation's common 
 | `files(folder="", organization=False)`                            | `List[str]`    | Paths of all files in the folder and below it, ready for `read` |
 | `read(path, organization=False, **kwargs)`                        | `pd.DataFrame` | Reads a file                                                    |
 | `save(df, path, organization=False, overwrite=False, **kwargs)`   | -                | Saves a DataFrame                                               |
+| `remove(path, organization=False)`                                | -                | Deletes a file, or a folder and everything in it                |
 
 The file extension picks the format: `.csv`, `.parquet`, `.xlsx`, `.pkl` / `.pickle`, or `.zip` (read only: a zip of CSVs, joined into one DataFrame). Extra arguments go to the pandas reader or writer.
 
@@ -3037,11 +3058,15 @@ df = pd.concat([s3.read(path) for path in s3.files("my_folder/")])
 
 # replace an existing file
 s3.save(df, "my_folder/prices.csv", overwrite=True)
+
+# delete a folder and every file in it
+s3.remove("my_folder/")
 ```
 
 - `save` raises a `FileExistsError` if the file already exists, unless `overwrite=True`.
 - `save` leaves out the DataFrame's index, except in pickles. Pass `index=True` to keep it.
 - `read` raises a `FileNotFoundError` if the file does not exist.
+- `remove` cannot be undone. A path that is not a file is removed as a folder, with everything in it. It raises a `FileNotFoundError` if there is nothing to remove, and a `ValueError` for an empty path rather than delete your whole folder.
 - End the folder with `/` in `files`: `s3.files("my")` also returns the files of `my_folder/`.
 - Only read pickles from people you trust: opening one can run code hidden in it.
 
