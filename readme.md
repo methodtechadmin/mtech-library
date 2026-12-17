@@ -77,7 +77,7 @@ from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType, Marg
 | `OptionsMargin`     | NSE F&O exchange margins (SPAN + exposure) for portfolios of futures and options                     |
 | `UserData`          | Datasets uploaded by your organisation in the Alpha Machine                                          |
 | `AbstractFactor`    | Base class to compute, backfill and publish your own factor                                          |
-| `s3_helper`         | List, read, save and remove files in the code editor's S3 folders                                    |
+| `s3_helper`         | List, read, save and delete files in the code editor's S3 folders                                    |
 | `constants`         | Named constants (e.g. `cns.COMMON_STOCK`)                                                            |
 | `columns`           | Standard column names (e.g. `col.MSYMBOL_UKEY`)                                                      |
 
@@ -3021,7 +3021,7 @@ factor.upload_alpha(organization=True)
 
 ## s3_helper
 
-List, read, save and remove files in the code editor's S3 folders. Paths are relative to your own folder; add `organization=True` to any function to use the organisation's common folder instead. Works only inside the code editor.
+List, read, save and delete files in the code editor's S3 folders. Paths are relative to your own folder; add `organization=True` to any function to use the organisation's common folder instead. Works only inside the code editor.
 
 ```python
 from mtech import s3_helper as s3
@@ -3030,7 +3030,7 @@ s3.ls()                                        # what is in your own folder
 s3.save(df, "my_folder/prices.csv")            # save a DataFrame
 df = s3.read("my_folder/prices.csv")           # read it back
 s3.read("shared.parquet", organization=True)   # from the organisation's common folder
-s3.remove("my_folder/prices.csv")              # delete a file
+s3.delete("my_folder/prices.csv")              # delete a file
 ```
 
 ### Functions
@@ -3043,7 +3043,7 @@ s3.remove("my_folder/prices.csv")              # delete a file
 | `files(folder="", organization=False)`                            | `List[str]`    | Paths of all files in the folder and below it, ready for `read` |
 | `read(path, organization=False, **kwargs)`                        | `pd.DataFrame` | Reads a file                                                    |
 | `save(df, path, organization=False, overwrite=False, **kwargs)`   | -                | Saves a DataFrame                                               |
-| `remove(path, organization=False)`                                | -                | Deletes a file, or a folder and everything in it                |
+| `delete(path, organization=False)`                                | -                | Deletes a file, or a folder and everything in it                |
 
 The file extension picks the format: `.csv`, `.parquet`, `.xlsx`, `.pkl` / `.pickle`, or `.zip` (read only: a zip of CSVs, joined into one DataFrame). Extra arguments go to the pandas reader or writer.
 
@@ -3060,13 +3060,13 @@ df = pd.concat([s3.read(path) for path in s3.files("my_folder/")])
 s3.save(df, "my_folder/prices.csv", overwrite=True)
 
 # delete a folder and every file in it
-s3.remove("my_folder/")
+s3.delete("my_folder/")
 ```
 
 - `save` raises a `FileExistsError` if the file already exists, unless `overwrite=True`.
 - `save` leaves out the DataFrame's index, except in pickles. Pass `index=True` to keep it.
 - `read` raises a `FileNotFoundError` if the file does not exist.
-- `remove` cannot be undone. A path that is not a file is removed as a folder, with everything in it. It raises a `FileNotFoundError` if there is nothing to remove, and a `ValueError` for an empty path rather than delete your whole folder.
+- `delete` cannot be undone. A path that is not a file is deleted as a folder, with everything in it. It raises a `FileNotFoundError` if there is nothing to delete, and a `ValueError` for an empty path rather than delete your whole folder.
 - End the folder with `/` in `files`: `s3.files("my")` also returns the files of `my_folder/`.
 - Only read pickles from people you trust: opening one can run code hidden in it.
 
