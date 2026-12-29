@@ -25,6 +25,7 @@ Every call is sent to the Method Tech API and comes back as a pandas DataFrame (
 - [RiskDecomposition](#riskdecomposition)
 - [StatHelpers](#stathelpers)
 - [MFData](#mfdata)
+- [MFMetricLibrary](#mfmetriclibrary)
 - [OptionsData](#optionsdata)
 - [OptionsMargin](#optionsmargin)
 - [UserData](#userdata)
@@ -45,7 +46,7 @@ from mtech import (
     Universe, UniverseBucketing,
     MarketData, CorporateActions, CorporateData, SecurityInfo,
     Returns, RiskDecomposition, StatHelpers,
-    MFData, OptionsData, OptionsMargin, UserData,
+    MFData, MFMetricLibrary, OptionsData, OptionsMargin, UserData,
 )
 from mtech.abstract_factor import AbstractFactor
 from mtech import s3_helper as s3
@@ -73,6 +74,7 @@ from mtech.enums import UniverseType, VOLUME_TYPE, FuturesTerm, OptionType, Marg
 | `RiskDecomposition` | INEC1 risk model data and portfolio risk: exposures, volatility, variance attribution, P&L, event sensitivity |
 | `StatHelpers`       | Winsorization, standardization, correlation and regression helpers                                  |
 | `MFData`            | Mutual fund schemes, NAVs, returns, benchmarks, holdings, AUM, expense ratios and trades              |
+| `MFMetricLibrary`   | Mutual fund metrics: performance, risk, attribution, flows, holdings, manager skill and behaviour     |
 | `OptionsData`       | NSE options analytics: implied volatility, greeks, forwards, chains, smiles, volatility metrics, IV rank, portfolio greeks |
 | `OptionsMargin`     | NSE F&O exchange margins (SPAN + exposure) for portfolios of futures and options                     |
 | `UserData`          | Datasets uploaded by your organisation in the Alpha Machine                                          |
@@ -2018,6 +2020,437 @@ trades = mf.get_trades(date_times=[month_end], fund_scheme_names=schemes)
 
 ---
 
+## MFMetricLibrary
+
+Ready-made metrics for every mutual fund scheme: performance, risk, factor and bucket exposures, return and Brinson attribution, AUM and flows, holdings, manager skill and behaviour, positions, age and expense ratios. Use [MFData](#mfdata) for the underlying NAVs, holdings and scheme details.
+
+```python
+from mtech import MFMetricLibrary, DateTime
+from mtech.enums import MFPortfolioType, MFBucketCategory
+
+mfm   = MFMetricLibrary()
+sdate = DateTime("20240628")
+edate = DateTime("20250630")
+schemes = [("360 ONE Asset Management", "ELSS Tax Saver Nifty 50 Index Fund")]
+```
+
+| Method | Returns |
+| --- | --- |
+| `list_metrics` | Every metric, with its unit, description and window |
+| `get_latest_dates` | How up to date each method's data is |
+| `get_fund_performance` / `get_rolling_fund_performance` | Return, CAGR, risk-adjusted ratios, drawdown, capture, turnover and return attribution over a window |
+| `get_risk` | Predicted risk, concentration and valuation |
+| `get_factor_exposures` / `get_factor_return_contribution` | Risk model factor exposures, and the return from each factor |
+| `get_bucket_weights` / `get_bucket_return_contribution` | Weights by market cap, sector, ..., and the return from each bucket |
+| `get_brinson_attribution` | Allocation, selection and interaction effects |
+| `get_aum_flows` | AUM and net flows |
+| `get_holdings_snapshot` | Holdings concentration, allocation, liquidity, ownership and trading |
+| `get_manager_skill` / `get_manager_behaviour` | How well the manager picks, trades and times, and how they run the portfolio |
+| `get_positions` | Holdings as known on a date |
+| `get_scheme_age` / `get_expense_ratios` | Scheme and fund house age; Direct and Regular plan TERs |
+
+### Common parameters
+
+- **`fund_scheme_names`** is a list of `(fund_name, scheme_name)` tuples, using the schemes' **current** names. `None` (the default) returns all schemes.
+- **`metrics`** / **`stats`** is a list of metric names from the tables below; `None` returns all of them. An unknown name raises an error listing the valid ones.
+- **`portfolio_type`** is `MFPortfolioType.MAIN` (the fund, the default), `BENCHMARK` (its benchmark) or `ACTIVE` (fund less benchmark).
+- **`category`** is an `MFBucketCategory`: `MARKET_CAP`, `SECTOR`, `FINANCIAL_TYPE`, `IPO` or `EARNINGS_WINDOW`.
+- **Dates** must be `DateTime`; anything else raises a `TypeError`.
+- **Units.** Values are decimals (`0.05` = 5%) unless the metric's unit says otherwise. Expense ratios are in percent.
+- **No data.** A date without data returns no rows rather than an error. The daily methods (risk, factors, buckets, expense ratios) have data on business days only; `get_latest_dates()` shows how far each method goes.
+
+### Which month end a date reads
+
+`get_aum_flows`, `get_holdings_snapshot`, `get_manager_skill`, `get_manager_behaviour` and `get_positions` are built from month-end disclosures. You can pass any date: each returns the latest month end **released by that date**, so there is no look-ahead. A month end counts as released from the 11th of the next month:
+
+| Date passed | Month end read |
+| --- | --- |
+| `20240710` | 31 May 2024 |
+| `20240711` | 30 Jun 2024 |
+
+`datetime` in the result is the date you passed, not the month end. Manager skill metrics scored on the months *after* a month end read an earlier month end, the latest one whose scoring period has finished by the date.
+
+### Catalogue
+
+#### `list_metrics(method=None)`
+
+Every metric of every method, or of one method.
+
+```python
+mfm.list_metrics()
+mfm.list_metrics("get_risk")
+# returns pd.DataFrame -> ["method", "metric", "unit", "description", "window"]
+```
+
+#### `get_latest_dates()`
+
+```python
+mfm.get_latest_dates()
+# returns pd.DataFrame -> ["method", "datetime", "month_end"]
+```
+
+`datetime` is the latest date with data. `month_end` is filled for the month-end methods only: the month end a call for today reads. `get_scheme_age` works for any date, so it has no row.
+
+### Performance
+
+#### `get_fund_performance(start_date, end_date, stats=None, portfolio_type=MFPortfolioType.MAIN, fund_scheme_names=None, nav_fallback=True)`
+
+Each scheme's performance from `start_date` to `end_date`.
+
+```python
+mfm.get_fund_performance(
+    start_date=sdate, end_date=edate,
+    stats=["total_return", "cagr", "sharpe_ratio", "max_drawdown"],
+    fund_scheme_names=schemes,
+)
+# returns pd.DataFrame -> ["fund_name", "scheme_name", "source", "total_return", "cagr", "sharpe_ratio", "max_drawdown"]
+```
+
+`source` says what the row was computed from:
+
+| `source` | Meaning |
+| --- | --- |
+| `analytics` | The scheme's portfolio analytics; all stats are available |
+| `nav` | The scheme has no analytics in the window, so its NAV and its benchmark's total return index are used |
+| `nav_price_benchmark` | As `nav`, but the benchmark has only a price index, so its dividends are missing |
+
+The `nav` sources fill only `total_return`, `cagr`, `volatility`, `sharpe_ratio`, `sortino_ratio`, `tracking_error`, `information_ratio`, `max_drawdown`, `up_capture`, `down_capture`, `downside_active_return`; the other stats are empty. `nav_fallback=False` leaves these schemes out. A scheme whose data starts more than 7 days after `start_date` is also left out.
+
+#### `get_rolling_fund_performance(dates, lookback_days, stats=None, portfolio_type=MFPortfolioType.MAIN, fund_scheme_names=None, nav_fallback=True)`
+
+The same stats over the `lookback_days` calendar days to each date, e.g. the 1-year Sharpe ratio on several dates.
+
+```python
+mfm.get_rolling_fund_performance(dates=[sdate, edate], lookback_days=365, stats=["sharpe_ratio"], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "source", "sharpe_ratio"]
+```
+
+#### Performance stats
+
+| Metric | Unit | Description |
+| --- | --- | --- |
+| `total_return` | decimal | The book's PnL over its value at the start of the window (Active: Main less Benchmark). |
+| `cagr` | decimal | CAGR over the window, years = calendar days / 365 (Active: Main CAGR less Benchmark CAGR). |
+| `volatility` | decimal | Annualised volatility of the daily returns (x sqrt(252)). |
+| `sharpe_ratio` | ratio | Mean / sd of the daily returns x sqrt(252), no risk-free rate (period scaled under a year). |
+| `sortino_ratio` | ratio | Mean daily return over its downside root mean square x sqrt(252). |
+| `treynor_ratio` | ratio | Annualised mean return (%) over beta (NaN when \|beta\| < 0.05). |
+| `beta` | ratio | Mean beta exposure over mean margin adjusted GMV (Active: Main less Benchmark). |
+| `tracking_error` | decimal | Sd of the daily Active return x sqrt(252). |
+| `information_ratio` | ratio | Mean / sd of the daily Active return x sqrt(252). |
+| `max_drawdown` | decimal | Worst peak to trough fall of the book's daily return path. |
+| `up_capture` | ratio | Mean book return over mean benchmark return in the calendar months the benchmark rose. |
+| `down_capture` | ratio | Mean book return over mean benchmark return in the calendar months the benchmark fell. |
+| `downside_active_return` | decimal | Mean monthly active return in the calendar months the benchmark fell. |
+| `turnover` | ratio | Two-way annualised turnover: executed GMV over mean margin adjusted GMV over years. |
+| `residual_return` | decimal | Return from stock specific (residual) PnL. |
+| `residual_cagr` | decimal | Residual return as a CAGR (Carino linked, so the parts add up to the CAGR). |
+| `residual_information_ratio` | ratio | Mean / sd of the daily residual return x sqrt(252). |
+| `market_return_contribution` | decimal | Return from the market factor. |
+| `style_return_contribution` | decimal | Return from the style factors. |
+| `industry_return_contribution` | decimal | Return from the industry factors. |
+| `dividend_contribution` | decimal | Return from dividends. |
+| `fees_and_taxes_contribution` | decimal | Return lost to fees and taxes. |
+| `holdings_return` | decimal | Return of the disclosed holdings (held through each month). |
+| `rolling_outperformance` | decimal | Share of the window's month starts whose trailing 365 days' active return was positive. |
+| `residual_breadth_stock` | count | Effective number of stocks the residual return came from: 1 / sum of squared shares of \|stock residual PnL\|. |
+| `residual_breadth_stock_adjusted` | decimal | Stock residual breadth over the number of stocks with residual PnL (1 when even). |
+| `residual_breadth_stock_gains` | count | Effective number of stocks the residual gains came from (positive stock residual PnL only). |
+| `residual_breadth_stock_gains_adjusted` | decimal | Stock residual gains breadth over the number of stocks with gains. |
+| `residual_breadth_sector` | count | Effective number of sectors the residual return came from (stock residual PnL summed by sector). |
+| `residual_breadth_sector_adjusted` | decimal | Sector residual breadth over the number of sectors with residual PnL. |
+| `residual_breadth_sector_gains` | count | Effective number of sectors the residual gains came from. |
+| `residual_breadth_sector_gains_adjusted` | decimal | Sector residual gains breadth over the number of sectors with gains. |
+
+### Risk
+
+#### `get_risk(dates, metrics=None, portfolio_type=MFPortfolioType.MAIN, fund_scheme_names=None)`
+
+```python
+mfm.get_risk(dates=[edate], metrics=["total_vol", "beta", "pe_ratio"], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "total_vol", "beta", "pe_ratio"]
+
+# predicted tracking error
+mfm.get_risk(dates=[edate], metrics=["total_vol"], portfolio_type=MFPortfolioType.ACTIVE, fund_scheme_names=schemes)
+```
+
+| Metric | Unit | Description |
+| --- | --- | --- |
+| `total_vol` | decimal | Risk model predicted volatility (Active: predicted tracking error). |
+| `idio_vol` | decimal | Predicted stock specific volatility. |
+| `factor_vol` | decimal | Predicted factor volatility. |
+| `market_vol` | decimal | Predicted market factor volatility. |
+| `style_vol` | decimal | Predicted style factor volatility. |
+| `industry_vol` | decimal | Predicted industry factor volatility. |
+| `idio_var_contribution` | decimal | Share of the predicted variance from stock specific risk. |
+| `factor_var_contribution` | decimal | Share of the predicted variance from the factors. |
+| `market_var_contribution` | decimal | Share of the predicted variance from the market factor. |
+| `style_var_contribution` | decimal | Share of the predicted variance from the style factors. |
+| `industry_var_contribution` | decimal | Share of the predicted variance from the industry factors. |
+| `beta` | ratio | Beta exposure over margin adjusted GMV (Active: Main less Benchmark). |
+| `num_stocks` | count | Stocks held (Main and Benchmark). |
+| `pe_ratio` | ratio | Holdings weighted PE ratio. |
+| `pb_ratio` | ratio | Holdings weighted PB ratio. |
+| `roe` | decimal | Holdings weighted return on equity. |
+| `top_holdings_percent_5` | decimal | Weight of the 5 largest positions. |
+| `top_holdings_percent_10` | decimal | Weight of the 10 largest positions. |
+| `top_holdings_percent_20` | decimal | Weight of the 20 largest positions. |
+| `top_marginal_idio_var_contribution_percent_5` | decimal | Share of the stock specific risk in the 5 largest contributors. |
+| `top_marginal_idio_var_contribution_percent_10` | decimal | Share of the stock specific risk in the 10 largest contributors. |
+| `top_marginal_idio_var_contribution_percent_20` | decimal | Share of the stock specific risk in the 20 largest contributors. |
+
+### Factors
+
+#### `get_factor_exposures(dates, factor_names=None, portfolio_type=MFPortfolioType.MAIN, fund_scheme_names=None)` / `get_factor_return_contribution(start_date, end_date, factor_names=None, portfolio_type=MFPortfolioType.MAIN, fund_scheme_names=None)`
+
+A scheme's exposure to each risk model factor on the dates, and how much of its return over a window came from each. `factor_names` are the factors of [RiskDecomposition](#riskdecomposition); `None` returns all.
+
+```python
+mfm.get_factor_exposures(dates=[edate], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "factor_name", "factor_exposure"]
+
+mfm.get_factor_return_contribution(start_date=sdate, end_date=edate, fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["fund_name", "scheme_name", "factor_name", "factor_return_contribution"]
+```
+
+The contributions of all the factors plus the residual add up to the total return.
+
+### Buckets and Brinson attribution
+
+#### `get_bucket_weights(dates, category, buckets=None, portfolio_type=MFPortfolioType.MAIN, fund_scheme_names=None)` / `get_bucket_return_contribution(start_date, end_date, category, portfolio_type=MFPortfolioType.MAIN, fund_scheme_names=None)`
+
+The share of a scheme's capital in each bucket of a category, and how much of its return came from each.
+
+```python
+mfm.get_bucket_weights(dates=[edate], category=MFBucketCategory.SECTOR, fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "bucket", "capital_deployed"]
+
+mfm.get_bucket_return_contribution(start_date=sdate, end_date=edate, category=MFBucketCategory.MARKET_CAP, fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["fund_name", "scheme_name", "bucket", "return_contribution", "residual_return_contribution"]
+```
+
+| `MFBucketCategory` | Buckets |
+| --- | --- |
+| `MARKET_CAP` | Large, Mid and Small Cap, and `Non-Equity` |
+| `SECTOR` | GICS sectors, and `Non-Equity` |
+| `FINANCIAL_TYPE` | Common Stock, Cash, Debt, REITs, ... |
+| `IPO` | Whether the stock is within 21 days of listing |
+| `EARNINGS_WINDOW` | Whether the stock is within 5 days of its results |
+
+`return_contribution` adds up to the total return across a category's buckets; `residual_return_contribution` is the stock-specific part of it.
+
+#### `get_brinson_attribution(start_date, end_date, category, fund_scheme_names=None)`
+
+Splits each scheme's active return into the effect of over / underweighting buckets (allocation), of the stocks picked within them (selection), and of the two together (interaction). There is one row per scheme, for the whole category rather than per bucket.
+
+```python
+mfm.get_brinson_attribution(start_date=sdate, end_date=edate, category=MFBucketCategory.SECTOR, fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["fund_name", "scheme_name", "allocation_effect", "selection_effect", "interaction_effect"]
+```
+
+The factor contribution, bucket contribution and Brinson methods leave out schemes without analytics on the window's first business day.
+
+### AUM and flows
+
+#### `get_aum_flows(dates, metrics=None, fund_scheme_names=None)`
+
+```python
+mfm.get_aum_flows(dates=[edate], metrics=["aum", "net_flow"], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "aum", "net_flow"]
+```
+
+| Metric | Unit | Description |
+| --- | --- | --- |
+| `aum` | INR crores | AUM: the month end holdings' value. |
+| `nav_return_month` | decimal | The month's NAV return (the first available Growth plan). |
+| `net_flow` | decimal | Net flow of the month over the AUM before. |
+| `flow_anomaly` | flag | 1 when the month's flow is not a real flow (merger, data break). |
+| `category_aum_share` | decimal | Share of its category's AUM. |
+| `amc_aum` | INR crores | The fund house's active schemes' AUM. |
+| `amc_mandates` | count | The fund house's active schemes. |
+| `amc_aum_hhi` | ratio | Herfindahl of the fund house's AUM across its active schemes. |
+
+`net_flow` is the change in AUM not explained by the NAV return, so IDCW payouts count as outflows. Drop rows with `flow_anomaly` set before analysing flows.
+
+### Holdings snapshot
+
+#### `get_holdings_snapshot(dates, metrics=None, fund_scheme_names=None)`
+
+```python
+mfm.get_holdings_snapshot(dates=[edate], metrics=["active_share", "num_stocks_held", "liquidity_days"], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "active_share", "num_stocks_held", "liquidity_days"]
+```
+
+| Metric | Unit | Description |
+| --- | --- | --- |
+| `num_stocks_held` | count | Stocks in the month end holdings. |
+| `active_share` | decimal | Half the sum of \|fund - benchmark\| stock weights (the fund's stocks weighted to 1). |
+| `active_share_nav` | decimal | Active share on NAV weights, cash and other holdings counted as active. |
+| `active_top10_share` | decimal | The 10 largest \|active weights\| over all \|active weights\|. |
+| `effective_stocks` | count | Effective number of stocks: 1 / sum of squared weights. |
+| `effective_overweights` | ratio | log(1 + effective number of overweight bets). |
+| `effective_overweights_srisk` | ratio | log(1 + effective number of overweights weighted by specific risk). |
+| `active_weight_hhi` | ratio | Herfindahl of the \|active weights\|. |
+| `idio_top5_share` | decimal | Share of the active stock specific variance in its 5 largest contributors. |
+| `idio_effective_bets` | count | Effective number of independent stock specific bets. |
+| `sector_top3_weight` | decimal | Weight of the 3 largest sectors. |
+| `cash_allocation` | decimal | 1 - weight in stocks, foreign equity, REITs and InvITs (cash). |
+| `non_equity_bet` | decimal | How much more of the fund is out of the market than its benchmark. |
+| `equity_weight` | decimal | Weight in domestic equity. |
+| `foreign_equity_weight` | decimal | Weight in foreign equity. |
+| `reit_invit_weight` | decimal | Weight in REITs and InvITs. |
+| `futures_weight` | decimal | Weight in futures. |
+| `mf_units_weight` | decimal | Weight in other funds' units and ETFs. |
+| `debt_weight` | decimal | Weight in debt securities. |
+| `commodities_weight` | decimal | Weight in commodities (gold, silver). |
+| `cash_weight` | decimal | Weight in cash, repo, net current assets and other holdings. |
+| `liquidity_days` | days | Weighted mean days to sell the stocks at 10% of 90 day ADTV. |
+| `liquidity_days_p90` | days | 90th percentile (by weight) of days to sell. |
+| `liquidity_share_over_10d` | decimal | Stock weight needing more than 10 days to sell. |
+| `illiquid_stock_share` | decimal | Stock weight in stocks with ADTV under Rs 50 mn. |
+| `liquidatable_share_1d` | decimal | Share of the stock book sellable in a day. |
+| `liquidatable_share_5d` | decimal | Share of the stock book sellable in 5 days. |
+| `liquidatable_share_20d` | decimal | Share of the stock book sellable in 20 days. |
+| `liquidity_adjusted_aum` | log | log(AUM / weighted ADTV of the holdings). |
+| `portfolio_log_adv` | ratio | Weighted log(1 + ADTV) of the holdings. |
+| `ownership_wavg` | decimal | Weighted mean share of its stocks' market cap the scheme owns. |
+| `ownership_max` | decimal | Largest share of a stock's market cap the scheme owns. |
+| `amc_ownership_max` | decimal | Largest share of a stock's market cap the fund house owns. |
+| `mf_ownership` | decimal | Weighted mean share of its stocks owned by all MFs. |
+| `crowding_popularity` | decimal | Weighted share of other active equity schemes holding its stocks. |
+| `crowding_overweight` | decimal | Overweight weighted share of other schemes also overweight. |
+| `peer_overlap_amc` | decimal | Mean holdings overlap with the fund house's other schemes. |
+| `peer_overlap_category` | decimal | Mean holdings overlap with other fund houses' schemes in its category. |
+| `peer_overlap_max` | decimal | Overlap with its closest peer scheme. |
+| `herding_exposure` | decimal | Active weights in the stocks MFs were net buying. |
+| `traded_weight` | decimal | One-way traded weight to reach the month end holdings. |
+| `new_buys` | count | Stocks newly bought in the month. |
+| `exits` | count | Stocks fully sold in the month. |
+| `adds` | count | Stocks added to in the month. |
+| `trims` | count | Stocks trimmed in the month. |
+| `new_buy_weight` | decimal | Weight of the new buys. |
+| `exit_weight` | decimal | Weight of the exits before they were sold. |
+| `ipo_weight` | decimal | Weight in stocks listed in the month. |
+| `flow_pressure_days` | days | \|Net flow\| x liquidity days. |
+| `flow_induced_pressure` | decimal | Other schemes' flow driven trading in its stocks, over their market cap. |
+| `amc_liquidity_days` | days | Days to sell the fund house's combined stock positions. |
+
+Ownership, liquidity and trading metrics need stock holdings, active share needs a benchmark with constituents, and the peer overlap and crowding metrics cover active equity schemes only.
+
+### Manager skill and behaviour
+
+#### `get_manager_skill(dates, metrics=None, fund_scheme_names=None)`
+
+How well the manager picks stocks, trades and times the market.
+
+```python
+mfm.get_manager_skill(dates=[edate], metrics=["trade_skill_1y", "stock_selection_1m"], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "trade_skill_1y", "stock_selection_1m"]
+```
+
+Because each metric reads the latest month end already scored, metrics with different scoring periods in one row can refer to different month ends.
+
+| Metric | Unit | Description | Scored over |
+| --- | --- | --- | --- |
+| `trade_contribution` | decimal | Trades x next month residual returns (sum of c x e). | the month after the month end |
+| `trade_traded` | decimal | Weight traded (sum of \|c\|). | the month after the month end |
+| `monthly_trade_skill` | decimal | Next month residual return per unit traded. | the month after the month end |
+| `trade_net_1m` | decimal | Buys' less sells' residual return the month after. | the month after the month end |
+| `trade_net_3m` | decimal | Buys' less sells' residual return the 3 months after. | the 3 months after the month end |
+| `buy_skill` | decimal | Buys' weighted residual return the month after. | the month after the month end |
+| `sell_skill` | decimal | Sells' weighted residual return the month after (lower is better). | the month after the month end |
+| `trade_hit_rate` | decimal | Traded weight that moved the right way. | the month after the month end |
+| `stock_selection_1m` | decimal | Active weights x next month residual returns. | the month after the month end |
+| `stock_selection_3m` | decimal | Active weights x next 3 months' residual returns. | the 3 months after the month end |
+| `stock_selection_6m` | decimal | Active weights x next 6 months' residual returns. | the 6 months after the month end |
+| `sizing_skill` | ratio | Rank correlation of active weights with next month returns. | the month after the month end |
+| `loser_avoidance` | decimal | Underweight in the benchmark's worst decile next month. | the month after the month end |
+| `earnings_window_skill` | decimal | Active weights x residual returns around next month's results (+-7 days). | the month after the month end and 7 days |
+| `earnings_window_skill_1d` | decimal | Active weights x residual returns around next month's results (+-1 day). | the month after the month end and 1 day |
+| `market_timing_return` | decimal | Change in active market exposure x next month's market return. | the month after the month end |
+| `market_timing_hit` | flag | 1 when the active market exposure moved the market's way. | the month after the month end |
+| `style_timing` | decimal | Change in active style exposures x next month's style returns. | the month after the month end |
+| `trade_skill_1y` | decimal | Trade skill: sum of trade contributions / sum traded over 12 matured months. | the 12 months to the latest month end |
+| `trade_skill_3y` | decimal | Trade skill over 36 matured months. | the 36 months to the latest month end |
+| `trade_skill_consistency_12m` | ratio | Mean / sd of the monthly trade skill. | the 12 months to the latest month end |
+| `trade_skill_downside_12m` | ratio | Mean monthly trade skill over its loss root mean square. | the 12 months to the latest month end |
+| `trade_skill_trend_12m` | decimal | Last 6 months' trade skill less the 6 before. | the 12 months to the latest month end |
+| `trade_skill_shrunk_1y` | decimal | Trade skill shrunk to its category mean by traded weight. | the 12 months to the latest month end |
+| `selection_1m_mean_1y` | decimal | Mean monthly stock selection over 12 months. | the 12 months to the latest month end |
+| `down_market_selection_36m` | decimal | Mean stock selection in the down market months of the last 36. | the 36 months to the latest month end |
+| `regime_min_selection_36m` | decimal | The lower of the up and down market mean stock selection over 36 months. | the 36 months to the latest month end |
+| `category_q1_share_36m` | decimal | Share of the last 36 month ends in the category's top quartile of 1Y return. | the 36 months to the latest month end |
+| `amc_consistency_3y` | decimal | Share of the last 3 years the fund house's other schemes beat their benchmarks. | the 36 months to the latest month end |
+
+#### `get_manager_behaviour(dates, metrics=None, fund_scheme_names=None)`
+
+How the manager runs the portfolio: window dressing, imitation of peers, persistence of bets, turnover and style drift.
+
+```python
+mfm.get_manager_behaviour(dates=[edate], metrics=["holding_period", "style_drift_12m"], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "holding_period", "style_drift_12m"]
+```
+
+| Metric | Unit | Description |
+| --- | --- | --- |
+| `window_dressing` | ratio | Category rank of the month end holdings' month return less that of the NAV's. |
+| `return_gap` | decimal | NAV return less the holdings' return in the month. |
+| `peer_imitation` | ratio | Correlation of its trades with other fund houses' trades a month before. |
+| `active_weight_correlation_12m` | ratio | Correlation of active weights with a year before. |
+| `top_overweight_persistence_12m` | decimal | Share of the top 10 overweights that were top 10 a year before. |
+| `holding_period` | months | Weighted months the current stocks have been held. |
+| `active_idio_vol_monthly` | decimal | Active stock specific volatility (monthly). |
+| `turnover_stability_12m` | ratio | Turnover stability: sd / mean of the monthly traded weight over 12 months. |
+| `window_dressing_12m` | ratio | Mean window dressing of months m-13..m-2. |
+| `ipo_intensity_12m` | decimal | Mean weight in newly listed stocks over months m-13..m-2. |
+| `style_drift_6m` | decimal | Root mean square change of the active style exposures over 6 months. |
+| `style_drift_12m` | decimal | Root mean square change of the active style exposures over 12 months. |
+| `skill_weighted_consensus` | decimal | Agreement of its active weights with skilled peers' (other fund houses). |
+
+### Positions
+
+#### `get_positions(dates, fund_scheme_names=None)`
+
+Each scheme's holdings as known on each date, one row per security. `MFData.get_holdings` instead takes month-end dates and returns that month's disclosure, whether or not it was out yet.
+
+```python
+mfm.get_positions(dates=[edate], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "msymbol_ukey", "financial_type_name", "portfolio_weight",
+#                          "benchmark_weight", "active_weight", "trade_weight", "sector", "market_cap_bucket"]
+```
+
+`trade_weight` is the change in weight from buying (positive) or selling (negative) since the previous month end, after allowing for price moves.
+
+### Age and expense ratios
+
+#### `get_scheme_age(dates, fund_scheme_names=None)`
+
+The age in years of each scheme (`scheme_tenure`) and of its fund house (`fund_tenure`, from its first scheme), on any date.
+
+```python
+mfm.get_scheme_age(dates=[edate], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "scheme_tenure", "fund_tenure"]
+```
+
+#### `get_expense_ratios(dates, metrics=None, fund_scheme_names=None)`
+
+```python
+mfm.get_expense_ratios(dates=[edate], fund_scheme_names=schemes)
+# returns pd.DataFrame -> ["datetime", "fund_name", "scheme_name", "mf_expense_ratio_direct", "mf_expense_ratio_regular",
+#                          "mf_base_expense_ratio_direct", "mf_base_expense_ratio_regular"]
+```
+
+| Metric | Unit | Description |
+| --- | --- | --- |
+| `mf_expense_ratio_direct` | percent | AMFI Total TER of the Direct plan (from 2020). |
+| `mf_expense_ratio_regular` | percent | AMFI Total TER of the Regular plan (from 2020). |
+| `mf_base_expense_ratio_direct` | percent | AMFI base expense ratio of the Direct plan (from 2020). |
+| `mf_base_expense_ratio_regular` | percent | AMFI base expense ratio of the Regular plan (from 2020). |
+
+These are in **percent** (`0.52` = 0.52% a year), whereas `MFData.get_expense_ratio_data` returns fractions.
+
+---
+
 ## OptionsData
 
 End-of-day analytics for every NSE equity option (index and stock options) from 1 Jan 2012: implied volatility, greeks, forwards, option chains, volatility smiles, per-expiry and per-underlying volatility metrics (ATM and delta volatilities, skew, a VIX-style model-free volatility, term structure, realized volatility, open interest, put-call ratios, max pain), the volatility rank, and the greeks of a portfolio of options positions.
@@ -3197,3 +3630,5 @@ The values of `OptionsData`'s status columns. Results carry them as plain string
 | `MFPlanType` | `DIRECT`, `REGULAR`, `INSTITUTIONAL`, `UNKNOWN` |
 | `MFOptionType` | `GROWTH`, and the IDCW (dividend) options `IDCW_D` daily, `IDCW_W` weekly, `IDCW_FN` fortnightly, `IDCW_M` monthly, `IDCW_Q` quarterly, `IDCW_HY` half-yearly, `IDCW_A` annual, `IDCW_F` flexible, `IDCW_U` miscellaneous; `UNKNOWN` |
 | `MFDistributionType` | `PAYOUT`, `REINVEST`, `NOT_APPLICABLE` (growth options), `UNKNOWN` |
+| `MFPortfolioType` | `MAIN` (the fund), `BENCHMARK`, `ACTIVE` (fund less benchmark) - see [MFMetricLibrary](#common-parameters) |
+| `MFBucketCategory` | `MARKET_CAP`, `SECTOR`, `FINANCIAL_TYPE`, `IPO`, `EARNINGS_WINDOW` - see [MFMetricLibrary](#buckets-and-brinson-attribution) |
